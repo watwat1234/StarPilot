@@ -756,7 +756,8 @@ class Controls:
     if self.genesis_highway_stabilizer is not None:
       stabilize_genesis = (CC.latActive and isinstance(self.LaC, LatControlTorque) and
                            not CS.steeringPressed and not CS.leftBlinker and not CS.rightBlinker and
-                           not self.starpilot_toggles.lane_centering and
+                           (not self.starpilot_toggles.lane_centering or
+                            self.genesis_highway_stabilizer.allow_lane_centering) and
                            model_v2.meta.laneChangeState == LaneChangeState.off and
                            self.sm.all_checks(['modelV2']))
       new_desired_curvature = self.genesis_highway_stabilizer.update(

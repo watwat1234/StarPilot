@@ -914,6 +914,8 @@ IONIQ_6_HIGHWAY_TRANSITION_OUTPUT_TAPER_LAT = 1.05
 IONIQ_6_HIGHWAY_TRANSITION_OUTPUT_TAPER_LAT_WIDTH = 0.22
 IONIQ_6_HIGHWAY_TRANSITION_OUTPUT_TAPER_JERK = 0.24
 IONIQ_6_HIGHWAY_TRANSITION_OUTPUT_TAPER_JERK_WIDTH = 0.14
+IONIQ_6_HIGHWAY_STABILIZER_SPEED_BP = [62.0 * CV.MPH_TO_MS, 68.0 * CV.MPH_TO_MS]
+IONIQ_6_HIGHWAY_STABILIZER_CENTER_LAT_BP = [0.3, 0.5]
 IONIQ_6_LOW_MID_CENTER_TAPER_MAX = 0.088
 IONIQ_6_LOW_MID_CENTER_TAPER_LAT = 0.28
 IONIQ_6_LOW_MID_CENTER_TAPER_LAT_WIDTH = 0.06
@@ -3419,9 +3421,13 @@ def get_genesis_gv70_stabilized_output(output_torque: float, prev_output_torque:
 
 
 class GenesisHighwayCommandStabilizer:
-  def __init__(self, center_lat_bp: list[float], curve_exit_lat: float = 0.0) -> None:
+  allow_lane_centering = False
+
+  def __init__(self, center_lat_bp: list[float], curve_exit_lat: float = 0.0,
+               speed_bp: list[float] = GENESIS_GV70_HIGHWAY_STABILIZER_SPEED_BP) -> None:
     self.center_lat_bp = tuple(center_lat_bp)
     self.curve_exit_lat = curve_exit_lat
+    self.speed_bp = tuple(speed_bp)
     self.reset()
 
   def reset(self) -> None:
@@ -3434,7 +3440,7 @@ class GenesisHighwayCommandStabilizer:
     self.curve_direction = 0
 
   def update(self, curvature: float, v_ego: float, enabled: bool, dt: float) -> float:
-    if not enabled or v_ego <= GENESIS_GV70_HIGHWAY_STABILIZER_SPEED_BP[0] or not math.isfinite(curvature):
+    if not enabled or v_ego <= self.speed_bp[0] or not math.isfinite(curvature):
       self.reset()
       return curvature
 
@@ -3470,7 +3476,7 @@ class GenesisHighwayCommandStabilizer:
     while self.reversals and self.elapsed - self.reversals[0] > GENESIS_GV70_HIGHWAY_STABILIZER_REVERSAL_WINDOW:
       self.reversals.popleft()
 
-    speed_weight = float(np.interp(v_ego, GENESIS_GV70_HIGHWAY_STABILIZER_SPEED_BP, [0.0, 1.0]))
+    speed_weight = float(np.interp(v_ego, self.speed_bp, [0.0, 1.0]))
     if len(self.reversals) >= 3:
       self.active_until = self.elapsed + GENESIS_GV70_HIGHWAY_STABILIZER_RECOVERY_SECONDS
     target_blend = speed_weight if self.elapsed < self.active_until else 0.0
@@ -3494,8 +3500,18 @@ class GenesisG70HighwayCommandStabilizer(GenesisHighwayCommandStabilizer):
     super().__init__(GENESIS_G70_HIGHWAY_STABILIZER_CENTER_LAT_BP, GENESIS_G70_HIGHWAY_STABILIZER_CURVE_EXIT_LAT)
 
 
+class Ioniq6HighwayCommandStabilizer(GenesisHighwayCommandStabilizer):
+  # The Ioniq 6 drives with lane centering on; its share of the command is small.
+  allow_lane_centering = True
+
+  def __init__(self) -> None:
+    super().__init__(IONIQ_6_HIGHWAY_STABILIZER_CENTER_LAT_BP, speed_bp=IONIQ_6_HIGHWAY_STABILIZER_SPEED_BP)
+
+
 def get_genesis_highway_command_stabilizer(car_fingerprint: str, torque_control: bool) -> GenesisHighwayCommandStabilizer | None:
   if torque_control:
+    if car_fingerprint in IONIQ_6_CARS:
+      return Ioniq6HighwayCommandStabilizer()
     if car_fingerprint in GENESIS_G70_CARS:
       return GenesisG70HighwayCommandStabilizer()
     if car_fingerprint in GENESIS_GV70_CARS:

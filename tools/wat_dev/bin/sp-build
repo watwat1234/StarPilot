@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# 7.0: ./build for the current clone or worktree, against the per-AGNOS sysroot and cache
+# (tools/wat_dev/lib/agnos-env.sh), never the 6.x shared ones.
+# Usage: sp-build [args for ./build]   (e.g. sp-build --params, sp-build --panda)
+#
+# Unlike 6.x, no worktree patch: 7.0's scripts/laptop_device_build.sh mounts a worktree's shared
+# git dir read-only itself, so panda firmware gets its real git version. sp-build still refuses
+# firmware stamped "unknown", which can't be fixed after signing.
+# Full builds also need a QCOM artifact package, which ./build reads from
+# $COMMA_HOST_CACHE_DIR/qcom-artifact-package here (mounted as /work/.cache).
+# Run it as the checkout's owner (not root): git refuses a repo owned by another user.
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+. "$here/../lib/agnos-env.sh"
+cd "$WAT_ROOT"
+
+no_sysroot=0 sysroot=0
+for arg in "$@"; do
+  case "$arg" in
+    --panda|-panda|--mapd|--check-startup) no_sysroot=1 ;;
+    --params|-params|-param|--cereal|-cereal) sysroot=1 ;;
+  esac
+done
+# A plain full build, --params and --cereal need the sysroot; --panda, --mapd and
+# --check-startup alone don't.
+if [ "$no_sysroot" = 0 ] || [ "$sysroot" = 1 ]; then
+  "$here/sp-agnos-check"
+fi
+
+marker="$(mktemp)"
+trap 'rm -f "$marker"' EXIT
+./build "$@"
+
+version_file=panda/board/obj/version
+if [ "$version_file" -nt "$marker" ]; then
+  case "$(cat "$version_file")" in
+    *unknown*) echo "sp-build: panda firmware is stamped '$(cat "$version_file")'; git was not visible in the build container" >&2; exit 1 ;;
+  esac
+fi

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# 7.0: make sure the per-AGNOS sysroot for this clone's openpilot/system/hardware/tici/agnos.json
+# exists, and set it up if not (asks first: multi-GB download). Never touches the 6.x shared
+# sysroot or cache; see tools/wat_dev/lib/agnos-env.sh.
+# Stamp: <sysroot>/.agnos_hash holds the manifest's "system" hash, written after a full setup.
+# Usage: sp-agnos-check [--print | --yes]
+#   --print  show the folders and status, change nothing
+#   --yes    set up without asking (for non-interactive use)
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/../lib/agnos-env.sh"
+
+have="$(cat "$WAT_AGNOS_STAMP" 2>/dev/null || true)"
+
+if [ "${1:-}" = --print ]; then
+  echo "AGNOS ${WAT_AGNOS_VERSION:-?} (${WAT_AGNOS_HASH:0:12})"
+  echo "  sysroot: $COMMA_SYSROOT_DIR"
+  echo "  cache:   $COMMA_HOST_CACHE_DIR"
+  if [ "$have" = "$WAT_AGNOS_HASH" ]; then echo "  status:  ready"; else echo "  status:  not set up"; fi
+  exit 0
+fi
+
+[ "$have" = "$WAT_AGNOS_HASH" ] && exit 0
+
+echo "No ready sysroot for AGNOS ${WAT_AGNOS_VERSION:-?} (${WAT_AGNOS_HASH:0:12})."
+echo "  sysroot: $COMMA_SYSROOT_DIR"
+echo "  cache:   $COMMA_HOST_CACHE_DIR"
+[ -n "$have" ] && echo "  stamp says ${have:0:12}; the folder name and stamp disagree, so it will be rebuilt"
+
+if [ "${1:-}" != --yes ]; then
+  if [ ! -t 0 ]; then
+    echo "Not a terminal, so not setting up. Run tools/wat_dev/bin/sp-agnos-check (or add --yes)." >&2
+    exit 1
+  fi
+  read -r -p "Set up now (multi-GB download)? [y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) echo "Aborted." >&2; exit 1 ;;
+  esac
+fi
+
+mkdir -p "$COMMA_SYSROOT_DIR" "$COMMA_HOST_CACHE_DIR"
+rm -f "$WAT_AGNOS_STAMP"
+# A half-extracted sysroot from an earlier attempt is not trusted; the downloaded image is
+# kept, since this cache only ever holds this one AGNOS.
+chmod -R u+w "$COMMA_SYSROOT_DIR" 2>/dev/null || true
+find "$COMMA_SYSROOT_DIR" -mindepth 1 -delete
+(cd "$WAT_ROOT" && scripts/laptop_device_build.sh setup-sysroot-agnos)
+echo "$WAT_AGNOS_HASH" > "$WAT_AGNOS_STAMP"
+echo "Sysroot ready: $COMMA_SYSROOT_DIR"

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 7.0: build only the panda firmware (sp-build --panda). sp-build refuses firmware stamped "unknown".
+# Usage: sp-panda-build [args for ./build --panda]
+set -euo pipefail
+"$(dirname "$(readlink -f "$0")")/sp-build" --panda "$@"
+echo "sp-panda-build: firmware version $(cat "$(git rev-parse --show-toplevel)/panda/board/obj/version")"

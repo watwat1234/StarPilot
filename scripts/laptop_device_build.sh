@@ -38,6 +38,11 @@ done
   echo "ERROR: COMMA_HOST_ROOT_DIR must resolve to this checkout" >&2; exit 1;
 }
 for writable in "${SYSROOT_DIR}" "${HOST_SYSROOT_DIR}" "${HOST_VENV_DIR}" "${HOST_CACHE_DIR}"; do
+  # wat: opt-in for a sysroot and cache shared by several checkouts (tools/wat_dev/lib/agnos-env.sh).
+  # The venv stays inside the checkout.
+  if [[ "${COMMA_ALLOW_EXTERNAL_BUILD_PATHS:-0}" == 1 && "${writable}" != "${HOST_VENV_DIR}" ]]; then
+    continue
+  fi
   parent="$(cd "$(dirname "${writable}")" && pwd -P)" || exit 1
   [[ "${parent}" == "${ROOT_DIR}" ]] || {
     echo "ERROR: writable build paths must be direct children of this checkout: ${writable}" >&2; exit 1;

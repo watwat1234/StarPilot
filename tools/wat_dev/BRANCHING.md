@@ -1,0 +1,69 @@
+# wat branch scheme: StarPilot 7.0
+
+The 6.x scheme (`Dom` -> `Dom-wat` -> `wat-bolt` / `wat-ioniq`) lives in `tools/wat_dev/BRANCHING.md` on
+`Dom-wat` and still governs the deployed cars. This file covers the 7.0 line, which starts from upstream
+`stable` because 7.0 can't be merged into the 6.x base.
+
+```
+master/stable (upstream) ──> wat-7-stable ──> wat-7-<car>     (e.g. wat-7-ioniq; none yet)
+```
+
+| Branch | Contents | Deployed to |
+|---|---|---|
+| `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/` only; no upstream file edits) | nothing; on `waffle` only |
+| `wat-7-<car>` | `wat-7-stable` + that car's work | a car, only after its own plan and the user's OK; pushed to `github` |
+
+## Rules specific to 7.0
+
+- **The 7.0 updater validates the branch.** `openpilot/system/updated/updated.py` runs `validate_revision`
+  (`openpilot/common/vendor_manifest.py`) and refuses a revision that tracks a gitlink, a `.gitmodules`, any file
+  named `agents.md` (any case, any folder), or altered vendored dependency folders (`upstream-sync.json`). Check
+  before every push:
+  `python -c "from openpilot.common.vendor_manifest import validate_revision; validate_revision('.', 'HEAD')"`.
+  The pre-commit hook blocks the first three.
+- **Footprint: new files only.** `git diff --stat master/stable..wat-7-stable` should list only `tools/wat_dev/**`.
+  Anything that needs an upstream file edit goes through a plan first.
+- **`tools/wat_dev/bin` is git-ignored upstream** (`.gitignore`: `bin/`). Tracked files are unaffected; add new files
+  there with `git add -f`.
+- **Moving to upstream `testing`** is deferred until a car build on `stable` drives well; then merge (preferred) or
+  rebase is decided in `_general/wat-7-dev-env` on `wat-dev-notes`.
+
+## Building in the wat_dev container
+
+The 6.x `starpilot-dev` container (launched from `Dom-wat`) also builds 7.0; no separate image.
+
+- **Use `tools/wat_dev/bin/sp-*` from the 7.0 tree, not bare `sp-*`.** The bare commands on `PATH` are the 6.x copies;
+  in a 7.0 clone they would offer to refresh the shared 6.x sysroot to 7.0's AGNOS.
+- **Per-AGNOS sysroot and cache.** `tools/wat_dev/lib/agnos-env.sh` points `./build` at
+  `$DEV_ROOT/sysroot-<hash12>` and `$DEV_ROOT/build_cache-<hash12>`, keyed by the `system` hash in
+  `openpilot/system/hardware/tici/agnos.json`. The 6.x `$DEV_ROOT/sysroot` and `build_cache` are never touched. An
+  AGNOS bump makes new folders; delete old ones by hand when no branch uses them.
+- `tools/wat_dev/bin/sp-agnos-check [--print | --yes]`: show the folders, or set up the sysroot (multi-GB download).
+- `tools/wat_dev/bin/sp-build [args for ./build]`: runs `./build` with those folders; checks the sysroot first unless
+  only `--panda`, `--mapd` or `--check-startup` is given; fails on firmware stamped `unknown`. 7.0's
+  `laptop_device_build.sh` mounts a worktree's git dir itself, so no script patch is needed. Run it as the checkout's
+  owner (`docker exec -u batman`), not root.
+- `tools/wat_dev/bin/sp-panda-build`: panda firmware only (`sp-build --panda`); no sysroot needed.
+- **Full builds need a QCOM artifact package** (`tools/laptop_device_build/VERIFIED_QCOM_ARTIFACTS.md`), generated on
+  a device. With these scripts it goes in `$DEV_ROOT/build_cache-<hash12>/qcom-artifact-package`, not the clone's
+  `.cache/`. `--panda`, `--params` and `--cereal` don't need it.
+- Host-side tools and tests run through upstream's `./dev` (native host runtime in `.host_runtime/`, needs `uv`).
+
+## Firmware and generated files
+
+`panda/board/obj/**` and `openpilot/selfdrive/locationd/models/generated/**` are tracked upstream. The pre-commit hook
+rejects staged files there except while finishing an upstream merge and on `wat-7-ioniq`; override deliberately with
+`WAT_ALLOW_BUILD_ARTIFACTS=1`. It always rejects a staged `panda/board/obj/version` containing `unknown`. On merge
+conflicts in those paths, take upstream's side. Whether a 7.0 car branch needs its own rebuilt firmware is decided in
+that car's plan.
+
+## Shared with 6.x
+
+Merge-message, backup-tag, worktree naming (directory = branch with `/` -> `-`) and car-work naming
+(`wat-7-<car>-<class>-<name>`) rules are the same as in the 6.x file on `Dom-wat`.
+
+## Setup
+
+Run once per clone: `./tools/wat_dev/bin/wat-setup` (or `git wat-setup`). It sets
+`core.hooksPath=tools/wat_dev/git-hooks` (relative, so each worktree runs its own branch's hook) and
+`rerere.enabled=true`.

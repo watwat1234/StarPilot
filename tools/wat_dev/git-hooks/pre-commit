@@ -6,7 +6,8 @@
 #    can't be repaired. Always blocked.
 # 3. Built firmware, generated models and prebuilt binaries (*.so, *.a, *.o, *.os, *.bin, *.signed;
 #    7.0 tracks ~86) are tracked upstream on purpose, but a local build rewrites them, so they must not ride along in our commits. Allowed: finishing an upstream
-#    merge (MERGE_HEAD exists) and wat-7-ioniq (the branch that regenerates panda firmware).
+#    merge (MERGE_HEAD exists) and car branches wat-7-* other than wat-7-stable (they may ship their own
+#    rebuilt binaries; the device runs committed binaries when the repo has a 'prebuilt' file).
 #    Bypass deliberately with WAT_ALLOW_BUILD_ARTIFACTS=1 git commit ...
 # Only --no-verify skips 1 and 2.
 set -eu
@@ -28,7 +29,8 @@ fi
 
 [ "${WAT_ALLOW_BUILD_ARTIFACTS:-}" = 1 ] && exit 0
 [ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
-[ "$(git symbolic-ref --short -q HEAD || true)" = wat-7-ioniq ] && exit 0
+branch=$(git symbolic-ref --short -q HEAD || true)
+case "$branch" in wat-7-stable) ;; wat-7-*) exit 0 ;; esac
 
 artifacts=(panda/board/obj openpilot/selfdrive/locationd/models/generated
            ':(glob)**/*.so' ':(glob)**/*.a' ':(glob)**/*.o' ':(glob)**/*.os' ':(glob)**/*.bin' ':(glob)**/*.signed')
@@ -40,7 +42,7 @@ if [ -n "$bad" ]; then
     printf '%s\n' "$bad" | head -10 | sed 's/^/  /'
     [ "$n" -gt 10 ] && echo "  ..."
     echo "Unstage them (and drop the rebuilt copies):  git restore --staged --worktree -- <files>"
-    echo "Only wat-7-ioniq may commit regenerated build outputs; upstream merges are exempt."
+    echo "Only wat-7-<car> branches (not wat-7-stable) may commit rebuilt binaries; upstream merges are exempt."
   } >&2
   exit 1
 fi

@@ -56,7 +56,8 @@ The 6.x `starpilot-dev` container (launched from `Dom-wat`) also builds 7.0; no 
 `panda/board/obj/**`, `openpilot/selfdrive/locationd/models/generated/**` and about 86 prebuilt binaries (`*.so`, `*.a`,
 `*.o`, `*.os`, `*.bin`, `*.signed`, e.g. `openpilot/common/libparams_c.so`) are tracked upstream, and builds rewrite
 them: after `sp-panda-build` or `sp-build`, `git status` shows them modified. Drop them with
-`git restore -- <files>` unless you mean to keep them. The pre-commit hook rejects staged files there except while finishing an upstream merge and on `wat-7-ioniq`; override deliberately with
+`git restore -- <files>` unless you mean to keep them. The pre-commit hook rejects staged files there except while finishing an upstream merge and on car branches (`wat-7-*` other than `wat-7-stable`, which may ship
+their own rebuilt binaries: with a `prebuilt` file in the repo the device runs the committed binaries and doesn't build); override deliberately with
 `WAT_ALLOW_BUILD_ARTIFACTS=1`. It always rejects a staged `panda/board/obj/version` containing `unknown`. On merge
 conflicts in those paths, take upstream's side. Whether a 7.0 car branch needs its own rebuilt firmware is decided in
 that car's plan.

@@ -11,7 +11,7 @@
 # manifest says.
 #
 # Sets: WAT_ROOT, WAT_AGNOS_MANIFEST, WAT_AGNOS_HASH, WAT_AGNOS_VERSION, WAT_AGNOS_STAMP and
-# exports COMMA_SYSROOT_DIR, COMMA_HOST_SYSROOT_DIR, COMMA_HOST_CACHE_DIR.
+# exports COMMA_SYSROOT_DIR, COMMA_HOST_SYSROOT_DIR, COMMA_HOST_CACHE_DIR, COMMA_ALLOW_EXTERNAL_BUILD_PATHS.
 
 WAT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "wat: run from inside a StarPilot clone" >&2; exit 1; }
 WAT_AGNOS_MANIFEST="$WAT_ROOT/openpilot/system/hardware/tici/agnos.json"
@@ -27,6 +27,8 @@ wat_shared_cache="${COMMA_HOST_CACHE_DIR:-}"
 export COMMA_SYSROOT_DIR="$DEV_ROOT/sysroot-${WAT_AGNOS_HASH:0:12}"
 export COMMA_HOST_SYSROOT_DIR="$COMMA_SYSROOT_DIR"
 export COMMA_HOST_CACHE_DIR="$DEV_ROOT/build_cache-${WAT_AGNOS_HASH:0:12}"
+# Our patch to scripts/laptop_device_build.sh: upstream only accepts these inside the checkout.
+export COMMA_ALLOW_EXTERNAL_BUILD_PATHS=1
 WAT_AGNOS_STAMP="$COMMA_SYSROOT_DIR/.agnos_hash"
 
 # Belt and braces: never hand ./build the 6.x shared folders.

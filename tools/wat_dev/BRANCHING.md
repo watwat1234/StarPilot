@@ -10,7 +10,7 @@ master/stable (upstream) ──> wat-7-stable ──> wat-7-<car>     (e.g. wat-
 
 | Branch | Contents | Deployed to |
 |---|---|---|
-| `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/` only; no upstream file edits) | nothing; on `waffle` only |
+| `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/`, one opt-in patch to `scripts/laptop_device_build.sh`) | nothing; on `waffle` only |
 | `wat-7-<car>` | `wat-7-stable` + that car's work | a car, only after its own plan and the user's OK; pushed to `github` |
 
 ## Rules specific to 7.0
@@ -21,8 +21,10 @@ master/stable (upstream) ──> wat-7-stable ──> wat-7-<car>     (e.g. wat-
   before every push:
   `python -c "from openpilot.common.vendor_manifest import validate_revision; validate_revision('.', 'HEAD')"`.
   The pre-commit hook blocks the first three.
-- **Footprint: new files only.** `git diff --stat master/stable..wat-7-stable` should list only `tools/wat_dev/**`.
-  Anything that needs an upstream file edit goes through a plan first.
+- **Footprint: new files plus one patch.** `git diff --stat master/stable..wat-7-stable` should list only
+  `tools/wat_dev/**` and `scripts/laptop_device_build.sh` (opt-in `COMMA_ALLOW_EXTERNAL_BUILD_PATHS=1`, which lets the
+  sysroot and cache live outside the checkout; marked `# wat:`). On an upstream merge conflict there, take upstream's
+  side and re-apply the opt-in. Any other upstream file edit goes through a plan first.
 - **`tools/wat_dev/bin` is git-ignored upstream** (`.gitignore`: `bin/`). Tracked files are unaffected; add new files
   there with `git add -f`.
 - **Moving to upstream `testing`** is deferred until a car build on `stable` drives well; then merge (preferred) or
@@ -35,7 +37,7 @@ The 6.x `starpilot-dev` container (launched from `Dom-wat`) also builds 7.0; no 
 - **Use `tools/wat_dev/bin/sp-*` from the 7.0 tree, not bare `sp-*`.** The bare commands on `PATH` are the 6.x copies;
   in a 7.0 clone they would offer to refresh the shared 6.x sysroot to 7.0's AGNOS.
 - **Per-AGNOS sysroot and cache.** `tools/wat_dev/lib/agnos-env.sh` points `./build` at
-  `$DEV_ROOT/sysroot-<hash12>` and `$DEV_ROOT/build_cache-<hash12>`, keyed by the `system` hash in
+  `$DEV_ROOT/sysroot-<hash12>` and `$DEV_ROOT/build_cache-<hash12>` (through the opt-in above), keyed by the `system` hash in
   `openpilot/system/hardware/tici/agnos.json`. The 6.x `$DEV_ROOT/sysroot` and `build_cache` are never touched. An
   AGNOS bump makes new folders; delete old ones by hand when no branch uses them.
 - `tools/wat_dev/bin/sp-agnos-check [--print | --yes]`: show the folders, or set up the sysroot (multi-GB download).

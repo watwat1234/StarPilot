@@ -20,6 +20,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.locationd.torqued import TorqueEstimator
+from openpilot.starpilot.lateral.ioniq6_policy import IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, development_enabled, read_settings, runtime_enabled, supported_cp
 from openpilot.starpilot.lateral.torque_settings import FieldChoice, PlatformProfile, bounds, serialize_document
 from openpilot.starpilot.lateral.torque_tuning import TorqueSource
@@ -106,7 +107,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
           self.assertEqual(selected.torque_host.selected.source, TorqueSource.USER)
           self.assertEqual(selected.torque_host.selected.upstream_update(), (3.3, 0.0, 0.12))
           self.assertTrue(selected.torque_host.apply(selected.LaC, tune))
-          expected_factor = struct.unpack('f', struct.pack('f', tune.lat_accel_factor * 1.22))[0]
+          expected_factor = struct.unpack('f', struct.pack('f', tune.lat_accel_factor * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT))[0]
           self.assertEqual(selected.LaC.torque_params.latAccelFactor, expected_factor)
           TorqueEstimator(cp.as_reader())
           self.assertEqual(get_cache.call_count, 0)
@@ -120,7 +121,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
 
   def test_exact_cp_and_development_gate(self):
     cp = cp_for(HYUNDAI.HYUNDAI_IONIQ_6)
-    self.assertEqual(cp.lateralTuning.torque.latAccelFactor, 3.0)
+    self.assertEqual(cp.lateralTuning.torque.latAccelFactor, 4.5)
     self.assertAlmostEqual(cp.lateralTuning.torque.friction, 0.09)
     self.assertTrue(supported_cp(cp))
     with mock.patch.dict(os.environ, {'TORQUE_REPLAY_RUNTIME': '0'}):
@@ -141,7 +142,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
       params = Params()
       host = TorqueHost(params, cp)
       basis = (host.vehicle.lat_accel_factor, host.vehicle.lat_accel_offset, host.vehicle.friction)
-      self.assertEqual(basis[0], 3.0)
+      self.assertEqual(basis[0], 4.5)
       self.assertAlmostEqual(basis[2], 0.09)
       self.assertEqual(bounds(basis, 'friction')[1], 2 * basis[2])
       now = 1_000_000_000
@@ -162,7 +163,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
       controller = LatControlTorque(cp.as_reader(), interfaces[HYUNDAI.HYUNDAI_IONIQ_6](cp), DT_CTRL)
       for _ in range(3):
         controller.update_torque_parameters(*selected.upstream_update())
-        self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.3 * 1.22)
+        self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.3 * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT)
         self.assertAlmostEqual(controller.torque_params.friction, 0.12)
       params.put_bool('ForceAutoTuneOff', True, block=True)
       host.settings = read_settings(params, host.vehicle)

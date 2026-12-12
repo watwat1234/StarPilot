@@ -17,12 +17,13 @@ from openpilot.starpilot.flm.learner_factory import TorqueCollectionAdapter, RAW
 from openpilot.starpilot.flm.runtime_adapter_registry import baseline_values, baseline_revision, selected_descriptor, selected_identity
 from openpilot.starpilot.flm.tests.native_controls_fixture import native_frame
 from openpilot.starpilot.flm.tests.test_registered_controls_global import controls_for, published_cp
+from openpilot.starpilot.lateral.ioniq6_policy import IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT
 from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as SELECTION_KEY, ControllerMode, replace_mode
 from openpilot.starpilot.lateral.learning_preferences import KEY, replace_preference
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, FieldChoice, PlatformProfile, serialize_document
 
 NOW = 400_000_000_000
-CASES = [(HYUNDAI.HYUNDAI_IONIQ_6, 'starpilot', 1.22), (TOYOTA.TOYOTA_RAV4_TSS2, 'standard', 1.)]
+CASES = [(HYUNDAI.HYUNDAI_IONIQ_6, 'starpilot', IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT), (TOYOTA.TOYOTA_RAV4_TSS2, 'standard', 1.)]
 
 
 def cp_for(vehicle):
@@ -123,7 +124,7 @@ def test_actual_ioniq_manual_factor_remains_authoritative_over_native():
     for tick in range(150):
       native_frame(controls, NOW + tick * 10_000_000, tick,
                    native_overrides={'factor': basis[0] * 1.2, 'friction': basis[2] * 1.1})
-    assert controls.LaC.torque_params.latAccelFactor == pytest.approx(basis[0] * .95 * 1.22, rel=2e-7)
+    assert controls.LaC.torque_params.latAccelFactor == pytest.approx(basis[0] * .95 * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, rel=2e-7)
     assert controls.params.get(DOCUMENT_KEY) == json.loads(document)
     assert controls.LaC.native_learning_refinement is None
 

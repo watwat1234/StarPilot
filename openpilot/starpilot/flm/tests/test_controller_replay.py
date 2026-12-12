@@ -19,7 +19,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.starpilot.lateral.torque_extension import selected_policy
 from openpilot.starpilot.flm.torque_surface import Ioniq6Surface
-from openpilot.starpilot.lateral.ioniq6_policy import Ioniq6TorquePolicy
+from openpilot.starpilot.lateral.ioniq6_policy import IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, Ioniq6TorquePolicy
 
 
 # Independently generated from frozen 678af783 LatControlTorque and Ioniq helpers.
@@ -114,6 +114,9 @@ SEQUENCE = (
 
 
 class TestIoniq6ControllerReplay(unittest.TestCase):
+  # The frozen traces were recorded with the old 1.22 factor multiplier.
+  @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
+  @mock.patch.object(Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_TRANSITION_EXTRA_TAPER", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0, create=True)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_FRICTION_THRESHOLD_INCREASE", 0.0)
@@ -130,6 +133,9 @@ class TestIoniq6ControllerReplay(unittest.TestCase):
           expected = _GOLDEN["cases"][f"{firmware}_{mode}"]
           _assert_rows(self, actual, expected)
 
+  # The frozen traces were recorded with the old 1.22 factor multiplier.
+  @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
+  @mock.patch.object(Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_2025_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_TRANSITION_EXTRA_TAPER", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0, create=True)
@@ -153,6 +159,9 @@ class TestIoniq6ControllerReplay(unittest.TestCase):
           expected = _EXTENDED["cases"][f"{firmware}_{mode}"]
           _assert_rows(self, actual, expected)
 
+  # The frozen traces were recorded with the old 1.22 factor multiplier.
+  @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
+  @mock.patch.object(Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_2025_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_TRANSITION_EXTRA_TAPER", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0, create=True)
@@ -175,6 +184,9 @@ class TestIoniq6ControllerReplay(unittest.TestCase):
           actual = _trace(controller, cp, _EXTENDED["sequence"], historical_friction=True)
           _assert_rows(self, actual, expected["rows"])
 
+  # The frozen traces were recorded with the old 1.22 factor multiplier.
+  @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
+  @mock.patch.object(Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_2025_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_TRANSITION_EXTRA_TAPER", 0.0)
   @mock.patch("openpilot.starpilot.lateral.ioniq6_policy.IONIQ_6_STANDARD_HIGHWAY_FRICTION_THRESHOLD_INCREASE", 0.0, create=True)
@@ -206,7 +218,7 @@ class TestIoniq6ControllerReplay(unittest.TestCase):
           cp = _params(firmware_2025=fw)
           surface = Ioniq6Surface.validated("firmware_2025" if fw else "standard", _TUNED_KNOBS) if mode == "tuned" else None
           controller = _controller(cp, surface)
-          self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.0 * 1.22, places=6)
+          self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.0 * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, places=6)
           limits = (controller.pid.pos_limit, controller.pid.neg_limit)
           self.assertEqual(limits, (controller.torque_params.latAccelFactor, -controller.torque_params.latAccelFactor))
           for sign in (-1, 1):

@@ -236,6 +236,14 @@ class TestHyundaiFingerprint(unittest.TestCase):
       pt.update((1_000_000_000 + tick * 10_000_000, []))
     self.assertTrue(pt.can_valid)
 
+  def test_ioniq_6_offline_torque_tune(self):
+    # Learned latAccelFactor on wat-ioniq drives is ~4.55; keep it inside torqued's +/-30% band
+    CP = CarInterface.get_params(CAR.HYUNDAI_IONIQ_6, gen_empty_fingerprint(), [], False, False, False)
+    torque = CP.lateralTuning.torque
+    self.assertAlmostEqual(torque.latAccelFactor, 4.5, places=6)
+    self.assertAlmostEqual(CP.maxLateralAccel, 3.0, places=6)
+    self.assertAlmostEqual(torque.friction, 0.09, places=6)
+
   def test_ioniq6_left_paddle_is_factual_button_event(self):
     for alpha_long, standard_buttons in ((False, True), (True, True), (False, False), (True, False)):
       with self.subTest(alpha_long=alpha_long, standard_buttons=standard_buttons):

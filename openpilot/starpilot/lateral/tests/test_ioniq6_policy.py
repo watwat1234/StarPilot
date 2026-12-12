@@ -110,6 +110,9 @@ class Ioniq6PolicyTests(unittest.TestCase):
     controller.update_torque_parameters(3.2, 0.01, 0.10)
     self.assertEqual(controller.pid._k_p, [[0.0], [0.6]])
 
+  # The frozen vectors were recorded with the old 1.22 factor multiplier.
+  @mock.patch.object(tune, "IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
+  @mock.patch.object(tune.Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)
   @mock.patch.object(tune, "IONIQ_6_STANDARD_FRICTION_THRESHOLD_INCREASE", 0.0)
   def test_actual_frozen_controller_sequences_and_pure_calibration(self):
     sequence = ([(False, 0.3, 10.0, -0.001, False)] * 2 +
@@ -178,7 +181,7 @@ class Ioniq6PolicyTests(unittest.TestCase):
     raw = cp.lateralTuning.torque.latAccelFactor
     for _ in range(3):
       controller.update_torque_parameters(raw, 0.02, 0.10)
-      self.assertAlmostEqual(controller.torque_params.latAccelFactor, raw * 1.22, places=6)
+      self.assertAlmostEqual(controller.torque_params.latAccelFactor, raw * tune.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, places=6)
       self.assertAlmostEqual(controller.torque_params.latAccelOffset, 0.02, places=6)
       self.assertAlmostEqual(controller.torque_params.friction, 0.10, places=6)
 
@@ -260,7 +263,7 @@ class Ioniq6HighwayFrictionTests(unittest.TestCase):
     for tuning in (False, True):
       controller, vm = self.controller()
       controller.update_torque_parameters(3.2, .01, .08)
-      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * 1.22, places=6)
+      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * tune.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, places=6)
       self.assertAlmostEqual(controller.torque_params.friction, .08, places=6)
       self.assertEqual(controller.pid.pos_limit, controller.lateral_accel_from_torque(1.0, controller.torque_params))
       cs = structs.CarState.new_message(vEgo=29.0, steeringAngleDeg=-3.0,
@@ -308,7 +311,7 @@ class Ioniq6StandardFrictionTests(Ioniq6HighwayFrictionTests):
     for tuning in (False, True):
       controller, vm = self.controller()
       controller.update_torque_parameters(3.2, .01, .08)
-      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * 1.22, places=6)
+      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * tune.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, places=6)
       self.assertAlmostEqual(controller.torque_params.friction, .08, places=6)
       self.assertEqual(controller.pid.pos_limit, controller.lateral_accel_from_torque(1.0, controller.torque_params))
       cs = structs.CarState.new_message(vEgo=32.0, steeringAngleDeg=-3.0,
@@ -361,7 +364,7 @@ class Ioniq6StandardHighwayFrictionTests(Ioniq6HighwayFrictionTests):
     for tuning in (False, True):
       controller, vm = self.controller()
       controller.update_torque_parameters(3.2, .01, .08)
-      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * 1.22, places=6)
+      self.assertAlmostEqual(controller.torque_params.latAccelFactor, 3.2 * tune.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, places=6)
       self.assertAlmostEqual(controller.torque_params.friction, .08, places=6)
       self.assertEqual(controller.pid.pos_limit, controller.lateral_accel_from_torque(1.0, controller.torque_params))
       cs = structs.CarState.new_message(vEgo=32.0, steeringAngleDeg=-3.0,

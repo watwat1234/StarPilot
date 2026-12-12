@@ -18,6 +18,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.starpilot.lateral.torque_extension import selected_policy
+from openpilot.starpilot.lateral.ioniq6_policy import IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT
 from openpilot.starpilot.lateral.controller_selection import (
   DOCUMENT_KEY, ControllerMode, default_selection, policy_for, read_selection, selection_from_bytes,
 )
@@ -118,8 +119,8 @@ class TestControllerSelection(unittest.TestCase):
           self.assertEqual(policy.pid.pos_limit, policy.torque_params.latAccelFactor)
           self.assertEqual(policy.pid.neg_limit, -policy.torque_params.latAccelFactor)
           self.assertEqual(policy.torque_params.latAccelFactor,
-                           struct.unpack('f', struct.pack('f', cp.lateralTuning.torque.latAccelFactor * 1.22))[0])
-          for controller, multiplier in ((standard, 1.0), (policy, 1.22)):
+                           struct.unpack('f', struct.pack('f', cp.lateralTuning.torque.latAccelFactor * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT))[0])
+          for controller, multiplier in ((standard, 1.0), (policy, IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT)):
             controller.update_torque_parameters(3.3, 0.0, 0.12)
             expected = struct.unpack('f', struct.pack('f', 3.3 * multiplier))[0]
             self.assertEqual(controller.torque_params.latAccelFactor, expected)
@@ -202,7 +203,7 @@ class TestControllerSelection(unittest.TestCase):
       assert second.torque_host is not None
       self.assertTrue(second.torque_host.apply(second.LaC, source))
       self.assertEqual(second.LaC.torque_params.latAccelFactor,
-                       struct.unpack('f', struct.pack('f', 3.3 * 1.22))[0])
+                       struct.unpack('f', struct.pack('f', 3.3 * IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT))[0])
       self.assertEqual(first.torque_host.vehicle, second.torque_host.vehicle)
 
 

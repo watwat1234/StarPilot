@@ -104,6 +104,8 @@ class TestConvert(OpenpilotTestCase):
       "non-finite values: latAccelOffsetRaw": make_v7(latAccelOffsetRaw=float("inf")),
       "latAccelFactorFiltered 6.000 outside": make_v7(latAccelFactorFiltered=6.0),
       "frictionCoefficientFiltered 0.0100 outside": make_v7(frictionCoefficientFiltered=0.01),
+      "frictionCoefficientFiltered 0.0400 outside": make_v7(frictionCoefficientFiltered=0.04),
+      "latAccelOffsetFiltered -0.600 outside": make_v7(latAccelOffsetFiltered=-0.6),
       "decay 0.0 outside": make_v7(decay=0.0),
       "decay 251.0 outside": make_v7(decay=251.0),
       "but totalBucketPoints is 9": make_v7(totalBucketPoints=9),

@@ -1,3 +1,5 @@
+from unittest import mock
+
 import numpy as np
 import pytest
 
@@ -154,6 +156,37 @@ class TestTorquedRestore(OpenpilotTestCase):
     # drive 3, decimated: starts at the held values, not the offline ones
     est = make_estimator(CP, decimated=True)
     assert_values(est, learned)
+
+
+class TestTorquedDecimatedBands(OpenpilotTestCase):
+  # Stay-decimated runs this mode on the car, and the 7.0 torque host (TorqueHost._learned in
+  # starpilot/lateral/torque_runtime.py) rejects a learned tune outside the normal bands, so decimated
+  # mode must not publish outside them.
+  def test_decimated_uses_normal_bands(self):
+    CP = make_cp()
+    normal, decimated = make_estimator(CP, decimated=False), make_estimator(CP, decimated=True)
+    for name in ('min_lataccel_factor', 'max_lataccel_factor', 'min_friction', 'max_friction'):
+      assert getattr(decimated, name) == getattr(normal, name), name
+    assert decimated.min_points_total < normal.min_points_total  # still the smaller decimated minimums
+
+  def test_decimated_fit_stays_inside_torque_host_envelope(self):
+    CP = make_cp()
+    write_prev_route(CP)
+    for slope in (9.0, 1.5):  # far above 1.3x and below 0.7x of the offline 4.5
+      est = make_estimator(CP, decimated=True)
+      fill_buckets(est, per_bucket=80, slope=slope)
+      with mock.patch.object(est, 'update_params', wraps=est.update_params) as update:
+        for _ in range(500):
+          ltp = est.get_msg().lateralTorqueParameters
+      assert ltp.valid
+      factor, offset, friction = ltp.latAccelFactorFiltered, ltp.latAccelOffsetFiltered, ltp.frictionCoefficientFiltered
+      # the same comparisons as TorqueHost._learned
+      assert 0.7 * OFFLINE_FACTOR <= factor <= 1.3 * OFFLINE_FACTOR, (slope, factor)
+      assert abs(offset) <= min(0.5, 0.5 * OFFLINE_FACTOR), (slope, offset)
+      assert 0.5 * OFFLINE_FRICTION <= friction <= max(0.1, 1.5 * OFFLINE_FRICTION), (slope, friction)
+      edge = 1.3 * OFFLINE_FACTOR if slope > OFFLINE_FACTOR else 0.7 * OFFLINE_FACTOR
+      fed = update.call_args.args[0]['latAccelFactor']  # the raw fit is published before the clip
+      assert abs(fed - edge) < 1e-9, (slope, ltp.latAccelFactorRaw, fed)  # clipped to the edge, not dropped
 
 
 class TestTorquedStartupMode(OpenpilotTestCase):

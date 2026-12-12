@@ -65,8 +65,11 @@ class TorqueEstimator(ParameterEstimator):
       self.min_bucket_points: list[float] = (MIN_BUCKET_POINTS / 10).tolist()
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
       self.fit_points = FIT_POINTS_TOTAL_QLOG
-      self.factor_sanity = FACTOR_SANITY_QLOG
-      self.friction_sanity = FRICTION_SANITY_QLOG
+      # Decimated mode runs on the car here (stay-decimated), so it keeps the normal bands: the torque host
+      # (starpilot/lateral/torque_runtime.py, TorqueHost._learned) rejects a learned tune outside them and
+      # falls back to the vehicle tune. The unused *_SANITY_QLOG constants stay to keep upstream merges small.
+      self.factor_sanity = FACTOR_SANITY
+      self.friction_sanity = FRICTION_SANITY
 
     else:
       self.min_bucket_points = MIN_BUCKET_POINTS.tolist()

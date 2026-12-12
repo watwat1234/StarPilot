@@ -26,7 +26,7 @@ import capnp
 
 from opendbc.car.structs import car
 from openpilot.cereal import log
-from openpilot.selfdrive.locationd.torqued import FACTOR_SANITY, FRICTION_SANITY_QLOG, MAX_FILTER_DECAY, \
+from openpilot.selfdrive.locationd.torqued import FACTOR_SANITY, FRICTION_SANITY, MAX_FILTER_DECAY, \
                                                    POINTS_PER_BUCKET, STEER_BUCKET_BOUNDS, VERSION
 from openpilot.starpilot import schema_cache as cache
 
@@ -35,6 +35,7 @@ SERVICE = "lateralTorqueParameters"
 FINGERPRINT = "HYUNDAI_IONIQ_6"
 OFFLINE_FACTOR = 4.5  # opendbc torque_data/override.toml
 OFFLINE_FRICTION = 0.09
+MAX_OFFSET = min(0.5, 0.5 * OFFLINE_FACTOR)
 MAX_POINTS = len(STEER_BUCKET_BOUNDS) * POINTS_PER_BUCKET
 FLOAT_FIELDS = ("latAccelFactorRaw", "latAccelOffsetRaw", "frictionCoefficientRaw", "latAccelFactorFiltered",
                 "latAccelOffsetFiltered", "frictionCoefficientFiltered", "totalBucketPoints", "decay", "maxResets")
@@ -82,9 +83,13 @@ def _validate(values):
   factor = values["latAccelFactorFiltered"]
   if abs(factor / OFFLINE_FACTOR - 1.0) > FACTOR_SANITY:
     raise ConversionError(f"latAccelFactorFiltered {factor:.3f} outside {OFFLINE_FACTOR} +/-{FACTOR_SANITY:.0%}")
+  # The 7.0 torque host rejects a learned tune with |offset| above min(0.5, 0.5 x factor).
+  offset = values["latAccelOffsetFiltered"]
+  if abs(offset) > MAX_OFFSET:
+    raise ConversionError(f"latAccelOffsetFiltered {offset:.3f} outside +/-{MAX_OFFSET}")
   friction = values["frictionCoefficientFiltered"]
-  if abs(friction / OFFLINE_FRICTION - 1.0) > FRICTION_SANITY_QLOG:
-    raise ConversionError(f"frictionCoefficientFiltered {friction:.4f} outside {OFFLINE_FRICTION} +/-{FRICTION_SANITY_QLOG:.0%}")
+  if abs(friction / OFFLINE_FRICTION - 1.0) > FRICTION_SANITY:
+    raise ConversionError(f"frictionCoefficientFiltered {friction:.4f} outside {OFFLINE_FRICTION} +/-{FRICTION_SANITY:.0%}")
   if not 0 <= values["calPerc"] <= 100:
     raise ConversionError(f"calPerc {values['calPerc']} outside [0, 100]")
   points = values["points"]

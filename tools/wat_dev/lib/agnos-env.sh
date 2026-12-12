@@ -22,8 +22,6 @@ WAT_AGNOS_HASH="$(jq -r '.[] | select(.name == "system") | .hash' "$WAT_AGNOS_MA
 [ -n "$WAT_AGNOS_HASH" ] && [ "$WAT_AGNOS_HASH" != null ] || { echo "wat: no system hash in $WAT_AGNOS_MANIFEST" >&2; exit 1; }
 WAT_AGNOS_VERSION="$(jq -r '.[] | select(.name == "system") | .url' "$WAT_AGNOS_MANIFEST" | sed -n 's|.*/agnos/\([0-9.]*\)/.*|\1|p')"
 
-wat_shared_sysroot="${COMMA_SYSROOT_DIR:-}"
-wat_shared_cache="${COMMA_HOST_CACHE_DIR:-}"
 export COMMA_SYSROOT_DIR="$DEV_ROOT/sysroot-${WAT_AGNOS_HASH:0:12}"
 export COMMA_HOST_SYSROOT_DIR="$COMMA_SYSROOT_DIR"
 export COMMA_HOST_CACHE_DIR="$DEV_ROOT/build_cache-${WAT_AGNOS_HASH:0:12}"
@@ -31,9 +29,10 @@ export COMMA_HOST_CACHE_DIR="$DEV_ROOT/build_cache-${WAT_AGNOS_HASH:0:12}"
 export COMMA_ALLOW_EXTERNAL_BUILD_PATHS=1
 WAT_AGNOS_STAMP="$COMMA_SYSROOT_DIR/.agnos_hash"
 
-# Belt and braces: never hand ./build the 6.x shared folders.
-if [ "$COMMA_SYSROOT_DIR" = "$wat_shared_sysroot" ] || [ "$COMMA_HOST_CACHE_DIR" = "$wat_shared_cache" ]; then
+# Belt and braces: never hand ./build the 6.x shared folders ($DEV_ROOT/sysroot, $DEV_ROOT/build_cache).
+# Compared against those fixed paths, not the inherited env, so sourcing twice (sp-build -> sp-agnos-check) is fine.
+if [ "$(realpath -m "$COMMA_SYSROOT_DIR")" = "$(realpath -m "$DEV_ROOT/sysroot")" ] ||
+   [ "$(realpath -m "$COMMA_HOST_CACHE_DIR")" = "$(realpath -m "$DEV_ROOT/build_cache")" ]; then
   echo "wat: per-AGNOS folders resolve to the shared 6.x ones; refusing" >&2
   exit 1
 fi
-unset wat_shared_sysroot wat_shared_cache

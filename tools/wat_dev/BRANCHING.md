@@ -1,17 +1,23 @@
 # wat branch scheme: StarPilot 7.0
 
-The 6.x scheme (`Dom` -> `Dom-wat` -> `wat-bolt` / `wat-ioniq`) lives in `tools/wat_dev/BRANCHING.md` on
-`Dom-wat` and still governs the deployed cars. This file covers the 7.0 line, which starts from upstream
-`stable` because 7.0 can't be merged into the 6.x base.
+This file covers the 7.0 line, which starts from upstream `stable` because 7.0 can't be merged into the 6.x
+base. Since 2026-12-12 (user decision) the 7.0 car branches below are the car branches. The 6.x scheme
+(`Dom` -> `Dom-wat` -> `wat-bolt` / `wat-ioniq`, in `tools/wat_dev/BRANCHING.md` on `Dom-wat`) is kept as the
+fallback: `wat-bolt` and `wat-ioniq` stay as they are, to roll a car back to 6.x if needed.
 
 ```
-master/stable (upstream) ──> wat-7-stable ──> wat-7-<car>     (e.g. wat-7-ioniq; none yet)
+master/stable (upstream) ──> wat-7-stable ──> wat-7-bolt     (== wat-7-stable for now)
+                                         └──> wat-7-ioniq    (+ Ioniq 6 torque learner ports, cache tool)
 ```
 
 | Branch | Contents | Deployed to |
 |---|---|---|
 | `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/`, one opt-in patch to `scripts/laptop_device_build.sh`) | nothing; on `waffle` only |
-| `wat-7-<car>` | `wat-7-stable` + that car's work | a car, only after its own plan and the user's OK; pushed to `github` |
+| `wat-7-bolt` | `wat-7-stable`, no Bolt changes yet | Bolt (`github` `wat-7-bolt`) |
+| `wat-7-ioniq` | `wat-7-stable` + Ioniq 6 torque learner ports and `tools/wat_dev/ioniq_torque_cache.py` | Ioniq (`github` `wat-7-ioniq`) |
+| `wat-bolt`, `wat-ioniq` | 6.x car branches (see `Dom-wat`) | nothing; 6.x fallback only |
+
+Car branch changes follow that car's plan and need the user's OK; ingest `wat-7-stable` into them by merge.
 
 ## Rules specific to 7.0
 

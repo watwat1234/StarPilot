@@ -6,6 +6,7 @@ from collections import deque, defaultdict
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.params import Params
 from openpilot.starpilot.schema_cache import get_cache, prewarm_cache_contracts, put_cache
@@ -55,10 +56,11 @@ class TorqueBuckets(PointBuckets):
 
 
 class TorqueEstimator(ParameterEstimator):
-  def __init__(self, CP, decimated=False, track_all_points=False, *, allow_learning=True):
+  def __init__(self, CP, decimated=False, track_all_points=False, *, allow_learning=True, allow_empty_buckets=False):
     self.hist_len = int(HISTORY / DT_MDL)
     self.lag = 0.0
     self.track_all_points = track_all_points  # for offline analysis, without max lateral accel or max steer torque filters
+    self.allow_empty_buckets = allow_empty_buckets
     if decimated:
       self.min_bucket_points: list[float] = (MIN_BUCKET_POINTS / 10).tolist()
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
@@ -115,7 +117,9 @@ class TorqueEstimator(ParameterEstimator):
         with car.CarParams.from_bytes(params_cache) as msg:
           cache_CP = msg
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
-          if cache_ltp.valid:
+          # A normal-mode drive writes valid False until its stricter buckets fill, but its filters only move on
+          # valid fits (decay above the minimum shows they have), so the cached values are still learned ones.
+          if cache_ltp.valid or cache_ltp.decay > MIN_FILTER_DECAY:
             initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
@@ -150,7 +154,8 @@ class TorqueEstimator(ParameterEstimator):
                                          min_points=self.min_bucket_points,
                                          min_points_total=self.min_points_total,
                                          points_per_bucket=POINTS_PER_BUCKET,
-                                         rowsize=3)
+                                         rowsize=3,
+                                         allow_empty_buckets=self.allow_empty_buckets)
     self.all_torque_points = []
 
   def estimate_params(self):
@@ -267,7 +272,14 @@ def main():
 
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
-  estimator = TorqueEstimator(CP, allow_learning=learning_allowed(params, CP))
+  allow_learning = learning_allowed(params, CP)
+  # This Ioniq 6 rarely fills the Hard Left/Right buckets, so they're excused from validity.
+  allow_empty_buckets = CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_IONIQ_6
+  estimator = TorqueEstimator(CP, allow_learning=allow_learning, allow_empty_buckets=allow_empty_buckets)
+  # Stay decimated until the cached points meet normal mode's minimums: a normal drive only holds its values
+  # until its stricter buckets are full, so a car that fills them unevenly would otherwise stop learning.
+  if not estimator.filtered_points.is_valid():
+    estimator = TorqueEstimator(CP, decimated=True, allow_learning=allow_learning, allow_empty_buckets=allow_empty_buckets)
 
   native_sources = ['carControl', 'carOutput', 'carState', 'extrinsicsCalibration', 'deviceMotion', 'lateralDelay']
 

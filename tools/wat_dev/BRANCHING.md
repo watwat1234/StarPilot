@@ -8,16 +8,48 @@ fallback: `wat-bolt` and `wat-ioniq` stay as they are, to roll a car back to 6.x
 ```
 master/stable (upstream) ──> wat-7-stable ──> wat-7-bolt     (== wat-7-stable for now)
                                          └──> wat-7-ioniq    (+ Ioniq 6 torque learner ports, cache tool)
+
+planned (user, 2026-12-13), created with the first common port:
+master/stable ──> wat-7-stable ──> wat-7-common ──> wat-7-bolt
+                                                └──> wat-7-ioniq
 ```
 
 | Branch | Contents | Deployed to |
 |---|---|---|
 | `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/`, one opt-in patch to `scripts/laptop_device_build.sh`) | nothing; on `waffle` only |
+| `wat-7-common` (planned) | `wat-7-stable` + wat features for both cars (the 7.0 `Dom-wat`); not created yet | nothing; on `waffle` only |
 | `wat-7-bolt` | `wat-7-stable`, no Bolt changes yet | Bolt (`github` `wat-7-bolt`) |
 | `wat-7-ioniq` | `wat-7-stable` + Ioniq 6 torque learner ports and `tools/wat_dev/ioniq_torque_cache.py` | Ioniq (`github` `wat-7-ioniq`) |
 | `wat-bolt`, `wat-ioniq` | 6.x car branches (see `Dom-wat`) | nothing; 6.x fallback only |
 
 Car branch changes follow that car's plan and need the user's OK; ingest `wat-7-stable` into them by merge.
+
+### Common layer (`wat-7-common`)
+- Features for both cars land on `wat-7-common`, through a `feature/<name>` or `fix/<name>` branch off it (6.x
+  naming). Car-only work stays on `wat-7-<car>-<class>-<name>` off that car branch.
+- Flow: `wat-7-stable` -> `wat-7-common` -> car branches, each by merge. `wat-7-stable` itself stays upstream plus
+  tooling (footprint rule below), so upstream merges stay cheap.
+- Keep ports thin (new files first, small marked edits to upstream files) so `wat-7-common` also merges onto
+  `testing` (see below).
+- Like `wat-7-stable`, it never commits rebuilt binaries; firmware is a car-branch decision.
+- Until `wat-7-common` exists, the car branches build directly on `wat-7-stable`. Re-basing them on it is a merge
+  of `wat-7-common` into each car branch, with the user's OK.
+
+### Taking changes from upstream `testing`
+The cars track `stable` (curated batches); `testing` is ahead of it and churns, including driving code. `stable` is
+an ancestor of `testing`, so our branches merge forward. Assess each wanted `testing` change on its own (user,
+2026-12-13) and record the outcome and why in the notes:
+1. **Wait for `stable`** (default when not urgent): the next `stable` merge brings it in.
+2. **Backport** (`git cherry-pick -x`): only for small, self-contained Python/UI changes that touch no panda or
+   firmware, no binaries or `prebuilt.json`, no vendored safety code, and don't depend on other `testing`
+   commits. It lands on `wat-7-common` (or the one car branch it concerns) and is listed in the notes
+   ("Backports from `testing`"). At each `stable` merge, `git cherry` shows which ones upstream now carries; take
+   upstream's version and drop ours.
+3. **Trial branch:** anything touching firmware, safety code, binaries, or tied to other commits.
+   `test/wat-7-<car>-testing` = `testing` + `wat-7-common` + that car's layer, tried on one car with its `stable`
+   car branch as fallback; dropped when `stable` catches up.
+4. **Move a car to `testing`:** per car, after trials drive well (decided in `_general/wat-7-dev-env`).
+Anything touching driving goes through a plan as high-risk work.
 
 ## Rules specific to 7.0
 
@@ -62,7 +94,7 @@ The 6.x `starpilot-dev` container (launched from `Dom-wat`) also builds 7.0; no 
 `panda/board/obj/**`, `openpilot/selfdrive/locationd/models/generated/**` and about 86 prebuilt binaries (`*.so`, `*.a`,
 `*.o`, `*.os`, `*.bin`, `*.signed`, e.g. `openpilot/common/libparams_c.so`) are tracked upstream, and builds rewrite
 them: after `sp-panda-build` or `sp-build`, `git status` shows them modified. Drop them with
-`git restore -- <files>` unless you mean to keep them. The pre-commit hook rejects staged files there except while finishing an upstream merge and on car branches (`wat-7-*` other than `wat-7-stable`, which may ship
+`git restore -- <files>` unless you mean to keep them. The pre-commit hook rejects staged files there except while finishing an upstream merge and on car branches (`wat-7-*` other than `wat-7-stable` and `wat-7-common`, which may ship
 their own rebuilt binaries: with a `prebuilt` file in the repo the device runs the committed binaries and doesn't build); override deliberately with
 `WAT_ALLOW_BUILD_ARTIFACTS=1`. It always rejects a staged `panda/board/obj/version` containing `unknown`. On merge
 conflicts in those paths, take upstream's side. Whether a 7.0 car branch needs its own rebuilt firmware is decided in

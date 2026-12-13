@@ -90,9 +90,9 @@ class BlindSpotBorderFade:
         alpha = target
       else:
         alpha = self._alphas[side] + (target - self._alphas[side]) * step
-        if alpha <= self._cutoff:
+        if target == 0.0 and alpha <= self._cutoff:
           alpha = 0.0
-        elif alpha >= self._snap_high:
+        elif target == 1.0 and alpha >= self._snap_high:
           alpha = 1.0
       self._alphas[side] = alpha
       result[side] = self._apply(raw, alpha)

@@ -372,6 +372,7 @@ export const SoftwarePage = {
     preparing: { type: Function, default: () => {} }, cancelPreparation: { type: Function, default: () => {} } },
   data: () => ({ status: "idle", data: null, busy: false, uncertain: false, notice: "", error: "", submittingAction: null,
     restartState: "", restartError: "",
+    powerOffState: "", powerOffError: "",  // wat: Galaxy Power off
     initialChecking: true, draftBranch: "", primaryChoice: "", draftTouched: false, dialog: null, newerVersionLimit: 2, olderVersionLimit: 1, collapsedOlderLimit: 0, version: "", restartCronFields: ["0", "0", "*", "*", "*"], scheduleTouched: false, restartTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   created() {
     this.feed = new SoftwareStatusFeed({ includeHistory: false, publish: (update) => {
@@ -459,7 +460,7 @@ export const SoftwarePage = {
     commitUrl() { return this.repositoryUrl && /^[0-9a-f]{7,40}$/.test(this.data?.installed.commit || "") ? `${this.repositoryUrl}/commit/${this.data.installed.commit}` : "" },
     pending() { return this.operations?.request?.state === "pending" },
     actionUnavailable() { return this.uncertain || this.pending || !!this.error || !this.operations?.parked },
-    actionDisabled() { return this.busy || !!this.restartState || this.actionUnavailable },
+    actionDisabled() { return this.busy || !!this.restartState || !!this.powerOffState || this.actionUnavailable },  // wat: powerOffState
     metadataActionDisabled() { return this.busy || this.uncertain || !!this.error || !this.operations?.parked },
     branchOptions() {
       const available = this.operations?.availableBranches || []
@@ -693,12 +694,36 @@ export const SoftwarePage = {
         else this.restartError = error.status ? error.message : "Galaxy lost the connection. Check whether the device is restarting before trying again."
       }
     },
+    // wat: Galaxy Power off, mirrors askRestart/restartDevice
+    askPowerOff() {
+      if (this.actionDisabled) return
+      this.dialog = { action: "power-off", title: "Power off device?",
+        message: "The vehicle must be parked. Galaxy stays unreachable until the car is next switched on.", label: "Power off" }
+    },
+    async powerOff() {
+      if (this.actionDisabled) return
+      this.powerOffState = "sending"
+      this.powerOffError = ""
+      try {
+        const result = await requestJson("./api/software/action", {
+          request: { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "power-off", confirmed: true }) },
+        })
+        if (result?.powerOffRequested !== true) throw new Error()
+        this.powerOffState = "requested"
+      } catch (error) {
+        this.powerOffState = ""
+        if (error.status === 401) this.unauthorized()
+        else this.powerOffError = error.status ? error.message : "Galaxy lost the connection. Check whether the device is powering off before trying again."
+      }
+    },
     closeDialog() { this.dialog = null },
     async confirmDialog() {
       const choice = this.dialog
       if (!choice) return
       this.dialog = null
       if (choice.action === "restart") return this.restartDevice()
+      if (choice.action === "power-off") return this.powerOff()  // wat: Galaxy Power off
       const result = await this.feed.action(choice.action, choice.branch, choice)
       if (result && choice.action === "select") {
         this.draftTouched = false
@@ -833,9 +858,12 @@ export const SoftwarePage = {
           <h3>Device actions</h3>
           <div class="gx-actions">
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled" @click="askRestart"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Restart device</button>
+            <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled" @click="askPowerOff"><i class="bi bi-power" aria-hidden="true"></i> Power off</button>
           </div>
           <GxNotice v-if="restartState === 'requested'" tone="info">Restart requested. Galaxy will reconnect when the device is back online.</GxNotice>
           <GxNotice v-if="restartError" tone="danger">{{ restartError }}</GxNotice>
+          <GxNotice v-if="powerOffState === 'requested'" tone="info">Power off requested. Galaxy stays unreachable until the car is next switched on.</GxNotice>
+          <GxNotice v-if="powerOffError" tone="danger">{{ powerOffError }}</GxNotice>
         </section>
         <SystemMaintenance :unauthorized="unauthorized" />
         <GxDialog v-if="dialog" labelledby="gx-software-status-confirm-title" @close="closeDialog"><h3 id="gx-software-status-confirm-title">{{ dialog.title }}</h3><p>{{ dialog.message }}</p>

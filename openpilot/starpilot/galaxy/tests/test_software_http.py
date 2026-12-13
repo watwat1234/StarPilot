@@ -187,3 +187,43 @@ class SoftwareHttpTest(unittest.TestCase):
     self.assertFalse(self.params.get_bool('DoUninstall'))
     self.assertFalse(self.params.get_bool('DoShutdown'))
     self.assertEqual(self.process.sent, [])
+
+  # wat: Galaxy Power off
+  def test_power_off_requires_session_confirmation_parked_offroad_and_nothing_pending(self):
+    path = '/api/software/action'
+    payload = {'action': 'power-off', 'confirmed': True}
+    with tempfile.TemporaryDirectory() as root, patch.object(save_me, 'REQUEST', Path(root) / 'request'):
+      with patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', False):
+        self.assertEqual(self.request(path, payload=payload, cookie=self.local_cookie)[0], 503)
+      with patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', True):
+        for remote, cookie in ((True, self.remote_cookie), (False, self.local_cookie)):
+          self.assertEqual(self.request(path, payload=payload, remote=remote)[0], 401)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie, origin='https://wrong.example')[0], 403)
+          self.assertEqual(self.request(path, payload=payload | {'confirmed': 1}, remote=remote, cookie=cookie)[0], 400)
+          self.assertEqual(self.request(path, payload={'action': 'power-off'}, remote=remote, cookie=cookie)[0], 400)
+          self.parked = False
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.parked = True
+          self.params.put_bool('IsOffroad', False, block=True)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put_bool('IsOffroad', True, block=True)
+          self.params.put('UpdaterState', 'updating...', block=True)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put('UpdaterState', 'idle', block=True)
+          save_me.request()
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          save_me.clear_request()
+          for pending in ('DoUninstall', 'DoReboot'):
+            self.params.put_bool(pending, True, block=True)
+            self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+            self.params.put_bool(pending, False, block=True)
+          self.assertFalse(self.params.get_bool('DoShutdown'))
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[:2], (200, {'powerOffRequested': True}))
+          self.assertTrue(self.params.get_bool('DoShutdown'))
+          self.assertFalse(self.params.get_bool('DoReboot'))
+          # A pending power-off refuses a second one.
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put_bool('DoShutdown', False, block=True)
+    self.assertFalse(self.params.get_bool('DoUninstall'))
+    self.assertFalse(self.params.get_bool('DoReboot'))
+    self.assertEqual(self.process.sent, [])

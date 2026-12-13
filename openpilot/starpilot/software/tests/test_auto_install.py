@@ -101,12 +101,28 @@ class AutoInstallTests(unittest.TestCase):
   def test_onroad_disabled_updater_no_update_and_no_park_proof_block_restart(self):
     self.enable()
     for flags, ready, parked in (({'IsOffroad': False}, True, True), ({'DisableUpdates': True}, True, True),
-                                  ({'DoReboot': True}, True, True), ({}, False, True), ({}, True, False)):
+                                  ({'DoReboot': True}, True, True), ({}, False, True), ({}, True, False),
+                                  ({'DoShutdown': True}, True, True)):  # wat: a pending power-off blocks the restart
       with self.subTest(flags=flags, ready=ready, parked=parked):
         params = Params()
         params.values.update(flags)
         self.assertFalse(scheduled_restart(params, self.settings, lambda ready=ready: ready, lambda parked=parked: parked, self.now))
         self.assertEqual(params.writes, [])
+
+  # wat: a power-off requested after the first admission check still wins over the scheduled reboot
+  def test_power_off_requested_during_admission_blocks_restart(self):
+    self.enable()
+    calls = []
+
+    def ready():
+      calls.append(True)
+      if len(calls) == 1:
+        self.params.values['DoShutdown'] = True
+      return True
+
+    self.assertFalse(scheduled_restart(self.params, self.settings, ready, lambda: True, self.now))
+    self.assertEqual(self.params.writes, [])
+    self.assertNotIn('DoReboot', self.params.values)
 
   def test_restart_once_per_scheduled_minute_is_durable(self):
     self.enable()

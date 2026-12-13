@@ -554,10 +554,33 @@ class SoftwareOperations:
       self.params.put_bool("DoReboot", True, block=True)
       return {"restartRequested": True}
 
+  # wat: Galaxy Power off, same guards as _restart; writes DoShutdown instead of DoReboot
+  def _power_off(self, payload: dict, authorized: Callable[[], bool]) -> dict:
+    if payload != {"action": "power-off", "confirmed": True} or payload["confirmed"] is not True:
+      raise SoftwareOperationError("Confirm the device power off first", 400)
+    with self.lock:
+      if not authorized():
+        raise SoftwareOperationError("Session expired", 403)
+      if not COMMA_HARDWARE:
+        raise SoftwareOperationError("Power off is unavailable on this device", 503)
+      if self._param("UpdaterState") not in (None, "idle") or self.request is not None and self.request.get("state") == "pending":
+        raise SoftwareOperationError("Wait for the software operation to finish before powering off", 409)
+      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_me.REQUEST.exists():
+        raise SoftwareOperationError("A device restart, shutdown or reset is already pending", 409)
+      if (self.refresh is not None and self.refresh() is not True) or not self._parked():
+        raise SoftwareOperationError("Park the vehicle before powering off", 409)
+      if not authorized():
+        raise SoftwareOperationError("Session expired", 403)
+      # refresh() can wait; a reboot requested meanwhile by another process would win over this power-off
+      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_me.REQUEST.exists():
+        raise SoftwareOperationError("A device restart, shutdown or reset is already pending", 409)
+      self.params.put_bool("DoShutdown", True, block=True)
+      return {"powerOffRequested": True}
+
   def action(self, action: str, payload: object, *, authorized: Callable[[], bool]) -> dict:
     if (type(payload) is not dict or type(action) is not str or
         action not in ("check", "download", "select", "install", "preferences", "install-preferences", "update-anyway", "update", "fast", "rollback",
-                       "versions", "version", "download-version", "save-me", "restart")):
+                       "versions", "version", "download-version", "save-me", "restart", "power-off")):  # wat: power-off
       raise SoftwareOperationError("Invalid software action", 400)
     assert isinstance(payload, dict)
     payload = dict(payload)
@@ -567,6 +590,8 @@ class SoftwareOperations:
       return self._save_me(payload, authorized)
     if action == 'restart':
       return self._restart(payload, authorized)
+    if action == 'power-off':  # wat: Galaxy Power off
+      return self._power_off(payload, authorized)
     if action == 'preferences':
       return self._preferences(payload, authorized)
     if action == 'install-preferences':

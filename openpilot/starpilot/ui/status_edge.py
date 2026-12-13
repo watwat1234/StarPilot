@@ -7,6 +7,7 @@ import numpy as np
 
 from openpilot.starpilot.ui import clip
 from openpilot.starpilot.ui.blindspot_border_fade import BlindSpotBorderFade, blend_software_pixels, blend_tint  # wat: blindspot border fade
+from openpilot.starpilot.ui.border_ambient_rotate import BorderAmbientRotate, software_shift  # wat: border ambient rotate
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.system.ui.lib.application import GL_VERSION
 
@@ -136,6 +137,7 @@ in vec2 fragTexCoord;
 in vec4 fragColor;
 uniform sampler2D texture0;
 uniform float curvePulse;
+uniform float phaseOffset; // wat: border ambient rotate
 uniform vec4 geometry; // outer width, outer height, inner radius, stroke
 out vec4 finalColor;
 void main() {
@@ -189,7 +191,7 @@ void main() {
   float dist=abs(p.y)>=abs(p.x) ? (p.y<0.0 ? hit.x*w : w+h+(1.0-hit.x)*w)
                                 : (p.x>0.0 ? w+hit.y*h : 2.0*w+h+(1.0-hit.y)*h);
   float phase=(dist-w*0.5)/(2.0*(w+h));
-  vec3 base = texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb; // wat: blindspot border fade
+  vec3 base = texture(texture0,vec2(fract(phase-phaseOffset+0.5/1024.0),0.5)).rgb; // wat: blindspot border fade, border ambient rotate
   vec3 rgb = all(equal(fragColor.rgb, vec3(1.0))) ? base : mix(base, fragColor.rgb, fragColor.a); // wat: blindspot border fade
   finalColor=vec4(rgb*bezelEdge,coverage);
 }
@@ -227,6 +229,10 @@ class StatusEdge:
     self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
     self._bsm_fade = BlindSpotBorderFade()  # wat: blindspot border fade
+    self._border_rotate = BorderAmbientRotate()  # wat: border ambient rotate
+    self._uploaded_phase = None  # wat: border ambient rotate
+    self.phase_location = -1  # wat: border ambient rotate
+    self.phase_value = np.zeros(1, dtype=np.float32)  # wat: border ambient rotate
 
   def _gl_ready(self):
     return rl.is_window_ready() or self._headless_context
@@ -238,6 +244,7 @@ class StatusEdge:
     self.location = rl.get_shader_location(self.shader, 'geometry')
     self.pulse_location = rl.get_shader_location(self.shader, 'curvePulse')
     self.pulse_value = np.zeros(1, dtype=np.float32)
+    self.phase_location = rl.get_shader_location(self.shader, 'phaseOffset')  # wat: border ambient rotate
     if self.location >= 0:
       image = rl.gen_image_color(SAMPLES, 1, rl.WHITE)
       try:
@@ -427,12 +434,17 @@ class StatusEdge:
       self.established_role = role
       self.sweep.advance(now)
       rl.update_texture(self.texture, self.sweep.pixels)
+    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
     assert self.shader is not None
     rl.begin_shader_mode(self.shader)
     try:
       if resized or getattr(self, '_uploaded_geometry', None) is not self.geometry:
         rl.set_shader_value(self.shader, self.location, self.geometry, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC4)
         self._uploaded_geometry = self.geometry
+      if self.phase_location >= 0 and phase_offset != self._uploaded_phase:  # wat: border ambient rotate
+        self.phase_value[0] = phase_offset
+        rl.set_shader_value(self.shader, self.phase_location, self.phase_value, rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT)
+        self._uploaded_phase = phase_offset
       groups = ((self.tiles, rl.WHITE),) if halves == (None, None) else zip(self.half_tiles, halves, strict=True)
       for tiles, tint in groups:
         for src, dest in tiles:
@@ -483,19 +495,23 @@ class StatusEdge:
       self.sweep.advance(now)
       changed = True
 
+    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
+    shift = software_shift(phase_offset, SAMPLES)  # wat: border ambient rotate
     tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b, tint.a) for tint in halves)  # wat: blindspot border fade
-    if changed or tint_key != getattr(self, '_software_tint', None):
+    if changed or tint_key != getattr(self, '_software_tint', None) or shift != getattr(self, '_software_shift', None):  # wat: border ambient rotate
       self._software_tint = tint_key
+      self._software_shift = shift  # wat: border ambient rotate
       self._software_draw_tiles = []
+      sweep_pixels = np.roll(self.sweep.pixels, shift, axis=0) if shift else self.sweep.pixels  # wat: border ambient rotate
       groups = ((self._software_tiles, None),) if halves == (None, None) else zip(self._software_halves, halves, strict=True)
       for tiles, tint in groups:
         for dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, pixels in tiles:
           flat = pixels.reshape(-1, 4)
           if tint is None:
-            flat[solid_idx, :3] = self.sweep.pixels[solid_phase, :3]
-            flat[partial_idx, :3] = np.rint(self.sweep.pixels[partial_phase, :3] * coverage)
+            flat[solid_idx, :3] = sweep_pixels[solid_phase, :3]  # wat: border ambient rotate
+            flat[partial_idx, :3] = np.rint(sweep_pixels[partial_phase, :3] * coverage)  # wat: border ambient rotate
           else:
-            blend_software_pixels(flat, solid_idx, partial_idx, solid_phase, partial_phase, coverage, self.sweep.pixels, tint)  # wat: blindspot border fade
+            blend_software_pixels(flat, solid_idx, partial_idx, solid_phase, partial_phase, coverage, sweep_pixels, tint)  # wat: blindspot border fade, border ambient rotate
           self._software_draw_tiles.append((dest, pixels))
     rl.cpu.target_raylib()
     for dest, pixels in self._software_draw_tiles:
@@ -611,3 +627,6 @@ class StatusEdge:
     self.established_role = None
     self.solid_role = None
     self._bsm_fade.reset()  # wat: blindspot border fade
+    self._border_rotate.reset()  # wat: border ambient rotate
+    self._uploaded_phase = None  # wat: border ambient rotate
+    self._software_shift = None  # wat: border ambient rotate

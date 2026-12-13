@@ -11,6 +11,7 @@ from openpilot.starpilot.ui.blindspot_border_fade import (
   blend_software_pixels,
   blend_tint,
 )
+from openpilot.starpilot.ui.border_ambient_rotate import BorderAmbientRotate
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.status_edge import COMPACT_BOOST_FRAGMENT, CRUISE, EXPERIMENTAL, FRAGMENT, FRAGMENT_BODY, StatusEdge
 
@@ -339,6 +340,7 @@ def test_status_edge_solid_fallback_fades_settles_and_close_resets():
 
 def test_status_edge_software_path_blends_cache_warning_and_close():
   edge = StatusEdge()
+  edge._border_rotate = BorderAmbientRotate(period_s=0.0)
   rect, stroke = onroad_border.compact_border({})
   base = rl.Color(*CRUISE, 255)
   exp = rl.Color(*EXPERIMENTAL, 255)

@@ -607,6 +607,84 @@ try {
   globalThis.fetch = originalFetch
 }
 
+// wat: Galaxy Power off
+const disabledBy = (state) => SoftwarePage.computed.actionDisabled.call({ busy: false, restartState: "", powerOffState: "",
+  actionUnavailable: false, ...state })
+assert.equal(disabledBy({}), false)
+assert.equal(disabledBy({ powerOffState: "sending" }), true)
+assert.equal(disabledBy({ powerOffState: "requested" }), true)
+assert.equal(disabledBy({ restartState: "requested" }), true)
+const manualPowerOff = { dialog: null, restartState: "", restartError: "", powerOffState: "", powerOffError: "",
+  unauthorized: () => {}, restartDevice: SoftwarePage.methods.restartDevice, powerOff: SoftwarePage.methods.powerOff }
+Object.defineProperty(manualPowerOff, 'actionDisabled', { get: () => disabledBy(manualPowerOff) })
+const powerOffRequests = []
+try {
+  globalThis.fetch = async (url, options) => {
+    powerOffRequests.push([url, JSON.parse(options.body)])
+    return response({ powerOffRequested: true })
+  }
+  SoftwarePage.methods.askPowerOff.call(manualPowerOff)
+  assert.equal(manualPowerOff.dialog.action, "power-off")
+  assert.match(manualPowerOff.dialog.message, /parked/)
+  assert.match(manualPowerOff.dialog.message, /unreachable until the car is next switched on/)
+  SoftwarePage.methods.closeDialog.call(manualPowerOff)
+  assert.deepEqual(powerOffRequests, [])
+  SoftwarePage.methods.askPowerOff.call(manualPowerOff)
+  await SoftwarePage.methods.confirmDialog.call(manualPowerOff)
+  assert.deepEqual(powerOffRequests, [["./api/software/action", { action: "power-off", confirmed: true }]])
+  assert.equal(manualPowerOff.powerOffState, "requested")
+  assert.equal(manualPowerOff.restartState, "")
+  // Both device actions stay disabled once a power-off is requested.
+  assert.equal(manualPowerOff.actionDisabled, true)
+  SoftwarePage.methods.askRestart.call(manualPowerOff)
+  SoftwarePage.methods.askPowerOff.call(manualPowerOff)
+  assert.equal(manualPowerOff.dialog, null)
+  await SoftwarePage.methods.restartDevice.call(manualPowerOff)
+  await SoftwarePage.methods.powerOff.call(manualPowerOff)
+  assert.equal(powerOffRequests.length, 1)
+
+  const refused = { ...manualPowerOff, powerOffState: "", powerOffError: "" }
+  Object.defineProperty(refused, 'actionDisabled', { get: () => disabledBy(refused) })
+  globalThis.fetch = async () => response({ error: "Park the vehicle before powering off" }, 409)
+  await SoftwarePage.methods.powerOff.call(refused)
+  assert.equal(refused.powerOffState, "")
+  assert.equal(refused.powerOffError, "Park the vehicle before powering off")
+
+  // While a power-off is in flight, neither device action sends a second request.
+  const inFlight = { ...manualPowerOff, powerOffState: "", powerOffError: "" }
+  Object.defineProperty(inFlight, 'actionDisabled', { get: () => disabledBy(inFlight) })
+  let release
+  const inFlightRequests = []
+  globalThis.fetch = (url, options) => {
+    inFlightRequests.push(JSON.parse(options.body))
+    return new Promise((resolve) => { release = () => resolve(response({ powerOffRequested: true })) })
+  }
+  const sending = SoftwarePage.methods.powerOff.call(inFlight)
+  assert.equal(inFlight.powerOffState, "sending")
+  assert.equal(inFlight.actionDisabled, true)
+  await SoftwarePage.methods.restartDevice.call(inFlight)
+  await SoftwarePage.methods.powerOff.call(inFlight)
+  assert.equal(inFlightRequests.length, 1)
+  release()
+  await sending
+  assert.equal(inFlight.powerOffState, "requested")
+
+  // A signed-out session goes to sign-in; a lost connection says to check the device.
+  let signedOut = false
+  const expired = { ...manualPowerOff, powerOffState: "", powerOffError: "", unauthorized: () => { signedOut = true } }
+  Object.defineProperty(expired, 'actionDisabled', { get: () => disabledBy(expired) })
+  globalThis.fetch = async () => response({ error: "Sign in" }, 401)
+  await SoftwarePage.methods.powerOff.call(expired)
+  assert.equal(signedOut, true)
+  assert.equal(expired.powerOffError, "")
+  globalThis.fetch = async () => { throw new TypeError("network") }
+  await SoftwarePage.methods.powerOff.call(expired)
+  assert.equal(expired.powerOffState, "")
+  assert.match(expired.powerOffError, /lost the connection/)
+} finally {
+  globalThis.fetch = originalFetch
+}
+
 const automatic = fixture()
 automatic.feed.start()
 await automatic.reply(0, snapshot({ operations: { ...operations, canFastUpdate: true } }))

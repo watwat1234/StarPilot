@@ -13,7 +13,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.remote import RemotePairing
 from openpilot.starpilot.galaxy.server import make_remote_server, make_server
-from openpilot.starpilot.galaxy.software_operations import SoftwareOperations
+from openpilot.starpilot.galaxy.software_operations import SoftwareOperationError, SoftwareOperations
 from openpilot.starpilot.galaxy.software_status import SoftwareStatus
 from openpilot.starpilot.galaxy.tests.test_software_operations import FakeProcess
 from openpilot.starpilot.software import save_me
@@ -187,3 +187,101 @@ class SoftwareHttpTest(unittest.TestCase):
     self.assertFalse(self.params.get_bool('DoUninstall'))
     self.assertFalse(self.params.get_bool('DoShutdown'))
     self.assertEqual(self.process.sent, [])
+
+  # wat: Galaxy Power off
+  def test_power_off_requires_session_confirmation_parked_offroad_and_nothing_pending(self):
+    path = '/api/software/action'
+    payload = {'action': 'power-off', 'confirmed': True}
+    with tempfile.TemporaryDirectory() as root, patch.object(save_me, 'REQUEST', Path(root) / 'request'):
+      with patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', False):
+        self.assertEqual(self.request(path, payload=payload, cookie=self.local_cookie)[0], 503)
+      with patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', True):
+        for remote, cookie in ((True, self.remote_cookie), (False, self.local_cookie)):
+          self.assertEqual(self.request(path, payload=payload, remote=remote)[0], 401)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie, origin='https://wrong.example')[0], 403)
+          self.assertEqual(self.request(path, payload=payload | {'confirmed': 1}, remote=remote, cookie=cookie)[0], 400)
+          self.assertEqual(self.request(path, payload={'action': 'power-off'}, remote=remote, cookie=cookie)[0], 400)
+          self.assertEqual(self.request(path, payload=payload | {'extra': 1}, remote=remote, cookie=cookie)[0], 400)
+          self.parked = False
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.parked = True
+          self.params.put_bool('IsOffroad', False, block=True)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put_bool('IsOffroad', True, block=True)
+          self.params.put('UpdaterState', 'updating...', block=True)
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put('UpdaterState', 'idle', block=True)
+          save_me.request()
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          save_me.clear_request()
+          for pending in ('DoUninstall', 'DoReboot'):
+            self.params.put_bool(pending, True, block=True)
+            self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+            self.params.put_bool(pending, False, block=True)
+          self.assertFalse(self.params.get_bool('DoShutdown'))
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[:2], (200, {'powerOffRequested': True}))
+          self.assertTrue(self.params.get_bool('DoShutdown'))
+          self.assertFalse(self.params.get_bool('DoReboot'))
+          # A pending power-off refuses a second one.
+          self.assertEqual(self.request(path, payload=payload, remote=remote, cookie=cookie)[0], 409)
+          self.params.put_bool('DoShutdown', False, block=True)
+    self.assertFalse(self.params.get_bool('DoUninstall'))
+    self.assertFalse(self.params.get_bool('DoReboot'))
+    self.assertEqual(self.process.sent, [])
+
+  # wat: Galaxy Power off rechecks the session before and after the parked check
+  def test_power_off_rechecks_session_around_parked_check(self):
+    payload = {'action': 'power-off', 'confirmed': True}
+    with tempfile.TemporaryDirectory() as root, patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', True), \
+         patch.object(save_me, 'REQUEST', Path(root) / 'request'):
+      for answers in ([False], [True, False]):
+        with self.subTest(answers=answers):
+          remaining = list(answers)
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: remaining.pop(0))
+          self.assertEqual(raised.exception.status, 403)
+          self.assertEqual(remaining, [])
+          self.assertFalse(self.params.get_bool('DoShutdown'))
+      # Parked evidence that can't be refreshed must not authorize a power-off.
+      for outcome in (False, None):
+        with self.subTest(refresh=outcome), patch.object(self.operations, 'refresh', lambda outcome=outcome: outcome):
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: True)
+          self.assertEqual(raised.exception.status, 409)
+          self.assertFalse(self.params.get_bool('DoShutdown'))
+      # The second session check runs after the parked evidence is refreshed.
+      refreshed = []
+      with patch.object(self.operations, 'refresh', lambda: refreshed.append(True) or True):
+        with self.assertRaises(SoftwareOperationError) as raised:
+          self.operations.action('power-off', payload, authorized=lambda: not refreshed)
+        self.assertEqual(raised.exception.status, 403)
+        self.assertFalse(self.params.get_bool('DoShutdown'))
+
+  # wat: a pending request, an unreadable flag, or a reboot requested while refreshing all refuse the power-off
+  def test_power_off_refuses_pending_request_unreadable_flag_and_late_reboot(self):
+    payload = {'action': 'power-off', 'confirmed': True}
+    with tempfile.TemporaryDirectory() as root, patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', True), \
+         patch.object(save_me, 'REQUEST', Path(root) / 'request'):
+      self.operations.request = {'state': 'pending', 'action': 'download'}
+      with self.assertRaises(SoftwareOperationError) as raised:
+        self.operations.action('power-off', payload, authorized=lambda: True)
+      self.assertEqual(raised.exception.status, 409)
+      self.operations.request = None
+      flag = self.operations._flag
+      for key in ('DoUninstall', 'DoShutdown', 'DoReboot'):
+        with self.subTest(unreadable=key), patch.object(self.operations, '_flag', lambda name, key=key: None if name == key else flag(name)):
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: True)
+          self.assertEqual(raised.exception.status, 409)
+      late = {'DoReboot': lambda: self.params.put_bool('DoReboot', True, block=True),
+              'DoUninstall': lambda: self.params.put_bool('DoUninstall', True, block=True),
+              'Save Me': lambda: save_me.REQUEST.write_text('{}')}
+      for name, request in late.items():
+        with self.subTest(late=name), patch.object(self.operations, 'refresh', lambda request=request: request() or True):
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: True)
+          self.assertEqual(raised.exception.status, 409)
+          self.params.remove('DoReboot')
+          self.params.remove('DoUninstall')
+          save_me.REQUEST.unlink(missing_ok=True)
+      self.assertFalse(self.params.get_bool('DoShutdown'))

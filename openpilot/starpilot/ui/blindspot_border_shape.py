@@ -112,8 +112,10 @@ def render_software_half_tile(
   if bsm_alpha > 0.0:
     extra = stroke * DEFAULT_EXTRA_STROKE_RATIO * bsm_alpha * side_weight
     thick_cov = np.clip(0.5 + dist + stroke + extra, 0.0, 1.0)
-    rgb = red + (normal_rgb - red) * normal_cov[:, None]
-    alpha = np.maximum(normal_cov, thick_cov * bsm_w)
+    extra_band = np.maximum(thick_cov - normal_cov, 0.0) * bsm_w
+    alpha = np.clip(normal_cov + extra_band, 0.0, 1.0)
+    red_share = extra_band / np.maximum(alpha, 1e-4)
+    rgb = normal_rgb + (red - normal_rgb) * red_share[:, None]
   else:
     rgb = normal_rgb
     alpha = normal_cov

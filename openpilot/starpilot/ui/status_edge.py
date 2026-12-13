@@ -204,11 +204,12 @@ void main() {
   float extra = geometry.w * 0.5 * halfEffect.x * sideWeight; // wat: blindspot border shape
   float thickCov = clamp(0.5+(d+geometry.w+extra)/aa,0.0,1.0); // wat: blindspot border shape
   vec3 bsmRed = vec3(201.0, 34.0, 49.0) / 255.0; // wat: blindspot border shape
-  vec3 blkCol = (all(equal(fragColor.rgb, vec3(1.0))) || all(equal(fragColor.rgb, bsmRed))) ? vec3(255.0, 214.0, 0.0) / 255.0 : fragColor.rgb; // wat: blindspot border shape
+  vec3 blkCol = (halfEffect.x > 0.0 || all(equal(fragColor.rgb, vec3(1.0)))) ? vec3(255.0, 214.0, 0.0) / 255.0 : fragColor.rgb; // wat: blindspot border shape
   vec3 normalRgb = mix(base, bsmRed, halfEffect.x * centerFade); // wat: blindspot border shape
   normalRgb = mix(normalRgb, blkCol, halfEffect.y * centerFade); // wat: blindspot border shape
-  vec3 rgb = halfEffect.x > 0.0 ? mix(bsmRed, normalRgb, coverage) : normalRgb; // wat: blindspot border shape
-  float outAlpha = halfEffect.x > 0.0 ? max(coverage, thickCov * halfEffect.x * centerFade) : coverage; // wat: blindspot border shape
+  float extraBand = halfEffect.x > 0.0 ? max(thickCov - coverage, 0.0) * halfEffect.x * centerFade : 0.0; // wat: blindspot border shape
+  float outAlpha = clamp(coverage + extraBand, 0.0, 1.0); // wat: blindspot border shape
+  vec3 rgb = mix(normalRgb, bsmRed, extraBand / max(outAlpha, 0.0001)); // wat: blindspot border shape
   finalColor=vec4(rgb*bezelEdge,outAlpha); // wat: blindspot border shape
 }
 """
@@ -285,11 +286,10 @@ class StatusEdge:
     extra = extra_stroke_px(stroke)  # wat: blindspot border shape
     band = min(math.ceil(radius + stroke + extra + 1), h / 2, w / 2)  # wat: blindspot border shape
     # Batch straight strips and four corner tiles. The shader never covers the road interior.
-    narrow = min(stroke + 1, band)
-    side_narrow = min(stroke + extra + 1, band)  # wat: blindspot border shape
+    narrow = min(stroke + extra + 1, band)  # wat: blindspot border shape
     bands = [(i, j, band, band) for i in (0, w - band) for j in (0, h - band)]
     bands += [(band, j, w - 2 * band, narrow) for j in (0, h - narrow)]
-    bands += [(i, band, side_narrow, h - 2 * band) for i in (0, w - side_narrow)]  # wat: blindspot border shape
+    bands += [(i, band, narrow, h - 2 * band) for i in (0, w - narrow)]
     def tile(i, j, width, height):
       return rl.Rectangle(i / w * SAMPLES, j / h, width / w * SAMPLES, height / h), rl.Rectangle(x + i, y + j, width, height)
 
@@ -425,14 +425,17 @@ class StatusEdge:
     if self.texture is None:
       if not self._gl_ready():
         return
-      if halves == (None, None):
+      if not has_half_effect:  # wat: blindspot border shape
         self.draw_solid(rect, roundness, segments, stroke, color)
       else:
         width = rect.width + 2 * stroke
-        for side, tint in enumerate(halves):
+        for side, (tint, (_, blk_a, blk_rgb)) in enumerate(zip(halves, effects, strict=True)):  # wat: blindspot border shape
           clip.begin_scissor_mode(rect.x - stroke + side * width / 2, rect.y - stroke, width / 2, rect.height + 2 * stroke)
           try:
-            self.draw_solid(rect, roundness, segments, stroke, blend_tint(color, tint))  # wat: blindspot border fade
+            side_color = blend_tint(color, tint)  # wat: blindspot border fade
+            if blk_a > 0.0:  # wat: blindspot border shape
+              side_color = blend_tint(side_color, rl.Color(*blk_rgb, round(255 * blk_a)))  # wat: blindspot border shape
+            self.draw_solid(rect, roundness, segments, stroke, side_color)  # wat: blindspot border fade
           finally:
             clip.end_scissor_mode()
       return

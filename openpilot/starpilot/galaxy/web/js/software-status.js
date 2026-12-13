@@ -858,10 +858,12 @@ export const SoftwarePage = {
           <h3>Device actions</h3>
           <div class="gx-actions">
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled" @click="askRestart"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Restart device</button>
+            <!-- wat: Galaxy Power off -->
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled" @click="askPowerOff"><i class="bi bi-power" aria-hidden="true"></i> Power off</button>
           </div>
           <GxNotice v-if="restartState === 'requested'" tone="info">Restart requested. Galaxy will reconnect when the device is back online.</GxNotice>
           <GxNotice v-if="restartError" tone="danger">{{ restartError }}</GxNotice>
+          <!-- wat: Galaxy Power off notices -->
           <GxNotice v-if="powerOffState === 'requested'" tone="info">Power off requested. Galaxy stays unreachable until the car is next switched on.</GxNotice>
           <GxNotice v-if="powerOffError" tone="danger">{{ powerOffError }}</GxNotice>
         </section>

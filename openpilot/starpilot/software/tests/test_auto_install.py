@@ -124,6 +124,21 @@ class AutoInstallTests(unittest.TestCase):
     self.assertEqual(self.params.writes, [])
     self.assertNotIn('DoReboot', self.params.values)
 
+  # wat: parked() can wait up to 1.5 s, so a power-off requested while the last check gathers evidence must still win
+  def test_power_off_requested_during_final_parked_check_blocks_restart(self):
+    self.enable()
+    calls = []
+
+    def parked():
+      calls.append(True)
+      if len(calls) == 2:
+        self.params.values['DoShutdown'] = True
+      return True
+
+    self.assertFalse(scheduled_restart(self.params, self.settings, lambda: True, parked, self.now))
+    self.assertEqual(self.params.writes, [])
+    self.assertNotIn('DoReboot', self.params.values)
+
   def test_restart_once_per_scheduled_minute_is_durable(self):
     self.enable()
     self.assertTrue(scheduled_restart(self.params, self.settings, lambda: True, lambda: True, self.now))

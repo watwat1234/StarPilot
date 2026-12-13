@@ -156,8 +156,8 @@ def scheduled_restart(params, settings: InstallSettings, ready, parked, now: dat
   def admitted():
     return (params.get_bool('IsOffroad') and not params.get_bool('DisableUpdates') and
             not params.get_bool('DoReboot') and
-            not params.get_bool('DoShutdown') and  # wat: a pending power-off must not become a reboot
-            ready() and parked())
+            ready() and parked() and
+            not params.get_bool('DoShutdown'))  # wat: read last (parked() can wait 1.5 s); a pending power-off must not become a reboot
 
   with settings.locked():
     current = settings.read()

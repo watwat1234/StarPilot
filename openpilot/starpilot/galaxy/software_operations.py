@@ -571,6 +571,9 @@ class SoftwareOperations:
         raise SoftwareOperationError("Park the vehicle before powering off", 409)
       if not authorized():
         raise SoftwareOperationError("Session expired", 403)
+      # refresh() can wait; a reboot requested meanwhile by another process would win over this power-off
+      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_me.REQUEST.exists():
+        raise SoftwareOperationError("A device restart, shutdown or reset is already pending", 409)
       self.params.put_bool("DoShutdown", True, block=True)
       return {"powerOffRequested": True}
 

@@ -177,27 +177,27 @@ def test_gpu_shader_uploads_phase_offset_freezes_during_sweep_and_reuploads_afte
     assert uploaded_phases == [0.0]
 
     # Static Cruise (with blindspot halves active) still advances phaseOffset and uploads
-    now = 0.5
+    now = 0.6
     edge.draw(rect, 16, 6, cruise, False, halves=(BLINDSPOT_RED, None))
     assert len(uploaded_phases) == 2
-    assert uploaded_phases[-1] == pytest.approx(0.025)
+    assert uploaded_phases[-1] == pytest.approx(0.6 / DEFAULT_PERIOD_S)
 
     # Mode change triggers Sweep -> phaseOffset freezes and does not re-upload
-    now = 1.0
+    now = 1.2
     edge.draw(rect, 16, 6, experimental, False)
-    assert edge.sweep.started == 1.0
+    assert edge.sweep.started == 1.2
     assert len(uploaded_phases) == 2
 
     # Advance through Sweep naturally until Sweep settles (3 * LAP ~= 3.075 s)
     for step in range(1, 10):
-      now = 1.0 + step * 0.4
+      now = 1.2 + step * 0.6
       edge.draw(rect, 16, 6, experimental, False)
       if edge.sweep.started is None:
         break
     assert edge.sweep.started is None
-    # On the exact settling frame, rotation resumes by one step (0.4 s -> +0.02)
+    # On the exact settling frame, rotation resumes by one step (0.6 s -> +0.6 / DEFAULT_PERIOD_S)
     assert len(uploaded_phases) == 3
-    assert uploaded_phases[-1] == pytest.approx(0.045)
+    assert uploaded_phases[-1] == pytest.approx(1.2 / DEFAULT_PERIOD_S)
 
     # Warning, OFF, and OVERRIDE keep phaseOffset frozen without uploading
     now += 0.5
@@ -249,8 +249,8 @@ def test_software_path_rotates_solid_and_aa_pixels_freezes_and_layers_blindspot(
     assert edge._software_draw_tiles is cached_ref
     blitted.clear()
 
-    # Advance 5.0 s in 1.0 s steps (quarter lap = 256 samples clockwise)
-    for step in range(1, 6):
+    # Advance 15.0 s in 1.0 s steps (quarter lap at 60 s = 256 samples clockwise)
+    for step in range(1, 16):
       now = float(step)
       edge.draw(rect, 16, 6, cruise, False)
     assert edge._software_shift == 256
@@ -269,9 +269,9 @@ def test_software_path_rotates_solid_and_aa_pixels_freezes_and_layers_blindspot(
         np.testing.assert_array_equal(flat[partial_idx, :3], np.rint(rolled_256[partial_phase, :3] * coverage))
     assert checked_partial
 
-    # Layer blindspot fade-in over rotated border (5.1 s -> shift == 261) and verify actual pixels
+    # Layer blindspot fade-in over rotated border (15.3 s -> shift == 261) and verify actual pixels
     blitted.clear()
-    now = 5.1
+    now = 15.3
     edge.draw(rect, 16, 6, cruise, False, halves=(BLINDSPOT_RED, None))
     assert edge._software_shift == 261
     assert len(blitted) == len(edge._software_halves[0]) + len(edge._software_halves[1])
@@ -297,17 +297,17 @@ def test_software_path_rotates_solid_and_aa_pixels_freezes_and_layers_blindspot(
       np.testing.assert_array_equal(right_flat[r_partial, :3], np.rint(rolled_261[r_partial_p, :3] * r_cov))
 
     # Freeze during Sweep, warning, OFF, and OVERRIDE on software path
-    now = 5.5
+    now = 15.7
     edge.draw(rect, 16, 6, experimental, False)
-    assert edge.sweep.started == 5.5
+    assert edge.sweep.started == 15.7
     frozen_shift = edge._software_shift
-    now = 6.0
+    now = 16.2
     edge.draw(rect, 16, 6, experimental, False)
     assert edge._software_shift == frozen_shift
 
     # Let Sweep settle naturally over 3 * LAP
     for step in range(1, 10):
-      now = 6.0 + step * 0.4
+      now = 16.2 + step * 0.6
       edge.draw(rect, 16, 6, experimental, False)
       if edge.sweep.started is None:
         break

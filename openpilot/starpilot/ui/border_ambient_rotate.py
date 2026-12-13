@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-DEFAULT_PERIOD_S = 20.0
+DEFAULT_PERIOD_S = 60.0
 DEFAULT_MAX_DT_S = 1.0
 
 

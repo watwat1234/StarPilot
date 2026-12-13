@@ -241,3 +241,10 @@ class SoftwareHttpTest(unittest.TestCase):
           self.assertEqual(raised.exception.status, 403)
           self.assertEqual(remaining, [])
           self.assertFalse(self.params.get_bool('DoShutdown'))
+      # Parked evidence that can't be refreshed must not authorize a power-off.
+      for outcome in (False, None):
+        with self.subTest(refresh=outcome), patch.object(self.operations, 'refresh', lambda outcome=outcome: outcome):
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: True)
+          self.assertEqual(raised.exception.status, 409)
+          self.assertFalse(self.params.get_bool('DoShutdown'))

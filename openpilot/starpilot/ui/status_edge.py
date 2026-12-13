@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from openpilot.starpilot.ui import clip
+from openpilot.starpilot.ui.blindspot_border_fade import BlindSpotBorderFade, blend_software_pixels, blend_tint  # wat: blindspot border fade
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.system.ui.lib.application import GL_VERSION
 
@@ -188,7 +189,8 @@ void main() {
   float dist=abs(p.y)>=abs(p.x) ? (p.y<0.0 ? hit.x*w : w+h+(1.0-hit.x)*w)
                                 : (p.x>0.0 ? w+hit.y*h : 2.0*w+h+(1.0-hit.y)*h);
   float phase=(dist-w*0.5)/(2.0*(w+h));
-  vec3 rgb = all(equal(fragColor.rgb, vec3(1.0))) ? texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb : fragColor.rgb;
+  vec3 base = texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb; // wat: blindspot border fade
+  vec3 rgb = all(equal(fragColor.rgb, vec3(1.0))) ? base : mix(base, fragColor.rgb, fragColor.a); // wat: blindspot border fade
   finalColor=vec4(rgb*bezelEdge,coverage);
 }
 """
@@ -224,6 +226,7 @@ class StatusEdge:
     self.boost_started = None
     self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
+    self._bsm_fade = BlindSpotBorderFade()  # wat: blindspot border fade
 
   def _gl_ready(self):
     return rl.is_window_ready() or self._headless_context
@@ -382,6 +385,7 @@ class StatusEdge:
     role, single_lap = self.cruise_handoff(role, longitudinal_active and not warning)
     if role != (color.r, color.g, color.b):
       color = rl.Color(*role, color.a)
+    halves = self._bsm_fade.update(halves, rl.get_time())  # wat: blindspot border fade
     if getattr(getattr(rl, "cpu", None), "software", False):
       self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves)
       return
@@ -396,7 +400,7 @@ class StatusEdge:
         for side, tint in enumerate(halves):
           clip.begin_scissor_mode(rect.x - stroke + side * width / 2, rect.y - stroke, width / 2, rect.height + 2 * stroke)
           try:
-            self.draw_solid(rect, roundness, segments, stroke, tint or color)
+            self.draw_solid(rect, roundness, segments, stroke, blend_tint(color, tint))  # wat: blindspot border fade
           finally:
             clip.end_scissor_mode()
       return
@@ -479,7 +483,7 @@ class StatusEdge:
       self.sweep.advance(now)
       changed = True
 
-    tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b) for tint in halves)
+    tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b, tint.a) for tint in halves)  # wat: blindspot border fade
     if changed or tint_key != getattr(self, '_software_tint', None):
       self._software_tint = tint_key
       self._software_draw_tiles = []
@@ -491,8 +495,7 @@ class StatusEdge:
             flat[solid_idx, :3] = self.sweep.pixels[solid_phase, :3]
             flat[partial_idx, :3] = np.rint(self.sweep.pixels[partial_phase, :3] * coverage)
           else:
-            flat[solid_idx, :3] = tint.r, tint.g, tint.b
-            flat[partial_idx, :3] = np.rint(np.array((tint.r, tint.g, tint.b)) * coverage)
+            blend_software_pixels(flat, solid_idx, partial_idx, solid_phase, partial_phase, coverage, self.sweep.pixels, tint)  # wat: blindspot border fade
           self._software_draw_tiles.append((dest, pixels))
     rl.cpu.target_raylib()
     for dest, pixels in self._software_draw_tiles:
@@ -607,3 +610,4 @@ class StatusEdge:
     self.cruise_mode = self.pending_since = None
     self.established_role = None
     self.solid_role = None
+    self._bsm_fade.reset()  # wat: blindspot border fade

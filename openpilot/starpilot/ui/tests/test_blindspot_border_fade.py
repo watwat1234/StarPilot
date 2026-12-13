@@ -187,8 +187,9 @@ def test_left_and_right_sides_fade_independently():
 
 def test_fragment_shader_blends_tint_alpha_and_preserves_coverage():
   for source in (FRAGMENT_BODY, FRAGMENT, COMPACT_BOOST_FRAGMENT):
-    assert "all(equal(fragColor.rgb, vec3(1.0))) ? base : mix(base, fragColor.rgb, fragColor.a)" in source
-    assert "finalColor=vec4(rgb*bezelEdge,coverage);" in source
+    assert "uniform vec2 halfEffect;" in source
+    assert "mix(base, bsmRed, halfEffect.x * centerFade)" in source
+    assert "finalColor=vec4(rgb*bezelEdge,outAlpha);" in source
 
 
 def test_blend_tint_helper_exact_values():

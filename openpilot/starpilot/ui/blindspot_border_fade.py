@@ -59,6 +59,10 @@ class BlindSpotBorderFade:
     self._alphas: list[float] = [0.0, 0.0]
     self._last_time: float | None = None
 
+  @property
+  def alphas(self) -> tuple[float, float]:
+    return self._alphas[0], self._alphas[1]
+
   def reset(self) -> None:
     self._alphas = [0.0, 0.0]
     self._last_time = None

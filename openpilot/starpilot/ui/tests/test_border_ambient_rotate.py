@@ -5,7 +5,8 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from openpilot.starpilot.ui.blindspot_border_fade import BLINDSPOT_RED, blend_software_pixels
+from openpilot.starpilot.ui.blindspot_border_fade import BLINDSPOT_RED
+from openpilot.starpilot.ui.blindspot_border_shape import SIGNAL_YELLOW_RGB, render_software_half_tile
 from openpilot.starpilot.ui.border_ambient_rotate import BorderAmbientRotate, DEFAULT_PERIOD_S, software_shift
 from openpilot.starpilot.ui.status_edge import CRUISE, EXPERIMENTAL, FRAGMENT_BODY, LAP, OFF, OVERRIDE, SAMPLES, StatusEdge, rl
 
@@ -102,7 +103,7 @@ def test_prepare_queries_phase_offset_and_negative_location_skips_upload():
 
   def fake_get_loc(_shader, name):
     queried.append(name)
-    return {'geometry': 1, 'curvePulse': 2, 'phaseOffset': 3}[name]
+    return {'geometry': 1, 'curvePulse': 2, 'phaseOffset': 3, 'halfEffect': 4}[name]
 
   with patch.object(rl, 'cpu', None, create=True), \
        patch.object(rl, 'load_shader_from_memory', return_value=object()), \
@@ -128,12 +129,13 @@ def test_prepare_queries_phase_offset_and_negative_location_skips_upload():
        patch.object(rl, 'update_texture'), \
        patch.object(rl, 'begin_shader_mode'), \
        patch.object(rl, 'end_shader_mode'), \
+       patch.object(rl, 'rl_draw_render_batch_active'), \
        patch.object(rl, 'set_shader_value', side_effect=lambda _s, loc, _v, _t: uploaded_locations.append(loc)), \
        patch.object(rl, 'draw_texture_pro'):
     edge.draw(rect, 16, 6, cruise, False)
     now = 0.5
     edge.draw(rect, 16, 6, cruise, False)
-  assert uploaded_locations == [1]  # geometry only
+  assert 3 not in uploaded_locations  # phaseOffset skipped
 
 
 def test_gpu_shader_uploads_phase_offset_freezes_during_sweep_and_reuploads_after_close():
@@ -150,7 +152,7 @@ def test_gpu_shader_uploads_phase_offset_freezes_during_sweep_and_reuploads_afte
   uploaded_phases: list[float] = []
 
   def fake_get_loc(_shader, name):
-    return {'geometry': 1, 'curvePulse': 2, 'phaseOffset': 3}[name]
+    return {'geometry': 1, 'curvePulse': 2, 'phaseOffset': 3, 'halfEffect': 4}[name]
 
   def record_uniform(_shader, location, value, _dtype):
     if location == 3:
@@ -170,6 +172,7 @@ def test_gpu_shader_uploads_phase_offset_freezes_during_sweep_and_reuploads_afte
        patch.object(rl, 'update_texture'), \
        patch.object(rl, 'begin_shader_mode'), \
        patch.object(rl, 'end_shader_mode'), \
+       patch.object(rl, 'rl_draw_render_batch_active'), \
        patch.object(rl, 'set_shader_value', side_effect=record_uniform), \
        patch.object(rl, 'draw_texture_pro'):
     # First frame prepares shader, anchors at 0.0, and uploads initial 0.0
@@ -280,12 +283,11 @@ def test_software_path_rotates_solid_and_aa_pixels_freezes_and_layers_blindspot(
     assert left_tint_rgba is not None and 0 < left_tint_rgba[3] < 255
     left_tint = rl.Color(*left_tint_rgba)
 
-    # Left half matches blend_software_pixels over rolled_261
-    left_tile = edge._software_halves[0][0]
-    _dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, _pixels = left_tile
+    # Left half matches render_software_half_tile over rolled_261
+    phase_all, dist, outer, normal_cov, c_fade, s_weight = edge._software_half_shapes[0][0]
     expected_left = blitted[0].copy()
-    blend_software_pixels(expected_left.reshape(-1, 4), solid_idx, partial_idx, solid_phase, partial_phase,
-                          coverage, rolled_261, left_tint)
+    render_software_half_tile(expected_left.reshape(-1, 4), phase_all, dist, outer, normal_cov, c_fade, s_weight,
+                              6, rolled_261, edge._bsm_fade.alphas[0], 0.0, SIGNAL_YELLOW_RGB)
     np.testing.assert_array_equal(blitted[0], expected_left)
 
     # Right half (untinted) matches unblended rolled_261

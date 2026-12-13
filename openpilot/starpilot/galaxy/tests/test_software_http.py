@@ -13,7 +13,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.remote import RemotePairing
 from openpilot.starpilot.galaxy.server import make_remote_server, make_server
-from openpilot.starpilot.galaxy.software_operations import SoftwareOperations
+from openpilot.starpilot.galaxy.software_operations import SoftwareOperationError, SoftwareOperations
 from openpilot.starpilot.galaxy.software_status import SoftwareStatus
 from openpilot.starpilot.galaxy.tests.test_software_operations import FakeProcess
 from openpilot.starpilot.software import save_me
@@ -227,3 +227,17 @@ class SoftwareHttpTest(unittest.TestCase):
     self.assertFalse(self.params.get_bool('DoUninstall'))
     self.assertFalse(self.params.get_bool('DoReboot'))
     self.assertEqual(self.process.sent, [])
+
+  # wat: Galaxy Power off rechecks the session before and after the parked check
+  def test_power_off_rechecks_session_around_parked_check(self):
+    payload = {'action': 'power-off', 'confirmed': True}
+    with tempfile.TemporaryDirectory() as root, patch('openpilot.starpilot.galaxy.software_operations.COMMA_HARDWARE', True), \
+         patch.object(save_me, 'REQUEST', Path(root) / 'request'):
+      for answers in ([False], [True, False]):
+        with self.subTest(answers=answers):
+          remaining = list(answers)
+          with self.assertRaises(SoftwareOperationError) as raised:
+            self.operations.action('power-off', payload, authorized=lambda: remaining.pop(0))
+          self.assertEqual(raised.exception.status, 403)
+          self.assertEqual(remaining, [])
+          self.assertFalse(self.params.get_bool('DoShutdown'))

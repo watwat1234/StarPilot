@@ -402,17 +402,18 @@ class LaneCenteringController:
     if checked_delay is not None and self._body is not None:
       allowed = limit_correction(model, base, tracked, measured, speed, checked_delay, self._body)
     # wat: a tracking cut of a push toward centre slides in at the reject pressure's rate; a road-edge or
-    # invalid-delay cut, or any cut near or past centre, stays immediate.
+    # invalid-delay cut, or any cut near or past centre, stays immediate. The slid value must pass the road-edge check.
     if (allowed == tracked and checked_delay is not None and 0. <= checked_delay <= 1. and allowed != delta and
-        self._toward_center(delta)):
+        self._toward_center(delta) and self._toward_center(self._correction)):
       self._raise_pressure(1. - clip_scalar(allowed / delta, 0., 1.), self._last_dt)
       sent = self._back_off(delta, allowed, self._last_dt) if delta * allowed >= 0. else allowed
-      self._correction = self._back_off(self._correction, allowed, self._last_dt)
-      limit = abs(allowed) * speed * speed
-      self._position_trim = (self._back_off(self._position_trim, limit, self._last_dt) if self._toward_center(self._position_trim)
-                             else clip_scalar(self._position_trim, -limit, limit))
-      self._remember_command(base + sent)
-      return base + sent
+      if self._body is None or limit_correction(model, base, sent, measured, speed, checked_delay, self._body) == sent:
+        self._correction = self._back_off(self._correction, allowed, self._last_dt)
+        limit = abs(allowed) * speed * speed
+        self._position_trim = (self._back_off(self._position_trim, limit, self._last_dt) if self._toward_center(self._position_trim)
+                               else clip_scalar(self._position_trim, -limit, limit))
+        self._remember_command(base + sent)
+        return base + sent
     if allowed != delta:
       if checked_delay is None or not 0. <= checked_delay <= 1. or allowed != tracked:
         self._correction *= abs(allowed / delta)
@@ -548,7 +549,7 @@ class LaneCenteringController:
         limit = abs(allowed) * speed * speed
         self._position_trim = (self._back_off(self._position_trim, limit, dt) if self._toward_center(self._position_trim)
                                else clip_scalar(self._position_trim, -limit, limit))
-        if (self._toward_center(target) and self._correction * allowed >= 0. and
+        if (self._toward_center(target) and self._toward_center(self._correction) and
             abs(self._correction) > abs(allowed)):
           backed = self._back_off(self._correction, allowed, dt)
       target = allowed
@@ -556,6 +557,8 @@ class LaneCenteringController:
       self._position_trim = 0.
       self._position_age = 0.
     step = (target - self._correction) * (1.0 - math.exp(-dt / ACQUIRE_TAU))
+    if self._toward_center(step) and self._correction * step >= 0.:  # wat: rejects hold re-acquiring toward centre
+      step *= 1. - self._reject_pressure
     max_step = MAX_CORRECTION_JERK * dt / speed / speed
     if backed is not None:  # wat
       self._correction = backed

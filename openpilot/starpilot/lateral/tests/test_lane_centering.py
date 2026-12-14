@@ -1445,3 +1445,161 @@ class TestRejectPressure(unittest.TestCase):
           controller._fade(0., .01, "unqualified_model")
         self.assertEqual(controller._reject_pressure, 0.)
         self.assertEqual(controller._update_severity, 0.)
+
+  def guard_cycle(self, controller, ticks):
+    """update() accepts every tick; guard_applied's tracking check rejects fully every tick."""
+    source, start, sent = self.source, (controller._tracker.last_id or 0) + 1, None
+    guard = {'on': False}
+    def check(path, base, correction, *args, **kwargs):
+      return 0. if guard['on'] else correction
+    with patch(self.PATCH, side_effect=check):
+      for tick in range(ticks):
+        current = replace(source, model_sample_id=start + tick // 5, measured_curvature=source.base_curvature + controller._correction)
+        guard['on'] = False
+        result = controller.update(current)
+        guard['on'] = True
+        sent = controller.guard_applied(source.model, source.base_curvature, result.candidate_curvature,
+                                        current.measured_curvature, source.speed_mps, source.lateral_delay_s) - source.base_curvature
+    return sent
+
+  def test_guard_only_sustained_reject_backs_sent_to_zero(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    before = controller._correction
+    sent = self.guard_cycle(controller, 400)
+    self.assertGreater(controller._reject_pressure, .9)
+    self.assertGreaterEqual(sent * before, 0.)
+    self.assertLess(abs(sent), .05 * abs(before))
+
+  def test_guard_slide_must_pass_road_edge_check(self):
+    for passes in (True, False):
+      with self.subTest(passes=passes):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        correction = controller._correction
+        controller._body = SimpleNamespace(valid=True)
+        self.scale = 0.
+        edge = (lambda m, b, c, *a: c) if passes else (lambda m, b, c, *a: 0.)
+        with patch('openpilot.starpilot.lateral.lane_centering.limit_correction', side_effect=edge), \
+             patch(self.PATCH, side_effect=self.check):
+          final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+        self.assertGreater(controller._reject_pressure, 0.)
+        if passes:
+          self.assertLess(final, .00251)
+          self.assertNotEqual(controller._position_trim, 0.)
+        else:
+          self.assertEqual(final, .003)
+          self.assertEqual(controller._position_trim, 0.)
+          self.assertAlmostEqual(controller._correction, math.copysign(max(0., abs(correction) - .0005), correction))
+
+  def test_toward_centre_guard_cut_stays_immediate_for_road_edge_and_invalid_delay(self):
+    for case in ('road_edge', 'no_delay', 'long_delay'):
+      with self.subTest(case=case):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        correction = controller._correction
+        if case == 'road_edge':
+          controller._body = SimpleNamespace(valid=True)
+          with patch('openpilot.starpilot.lateral.lane_centering.limit_correction', side_effect=lambda *a: 0.), \
+               patch(self.PATCH, side_effect=self.check):
+            final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+        else:
+          self.scale = 0.
+          with patch(self.PATCH, side_effect=self.check):
+            final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., None if case == 'no_delay' else 1.5)
+        self.assertEqual(final, .003)
+        self.assertEqual(controller._position_trim, 0.)
+        self.assertNotEqual(correction, 0.)
+        self.assertEqual(controller._correction, 0.)
+        self.assertEqual(controller._reject_pressure, 0.)
+
+  def test_guard_slide_backs_off_correction(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    correction = controller._correction
+    self.scale = 0.
+    with patch(self.PATCH, side_effect=self.check):
+      controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+    self.assertGreater(controller._correction * correction, 0.)
+    self.assertLess(abs(controller._correction), abs(correction))
+    self.assertGreater(abs(controller._correction), .99 * abs(correction))
+
+  def test_guard_allowed_opposite_to_push_is_sent_at_once(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    self.scale = -.5
+    with patch(self.PATCH, side_effect=self.check):
+      final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+    self.assertAlmostEqual(final, .003 + .00025)
+    self.assertEqual(controller._reject_pressure, controller._press(0., 1., controller._last_dt))
+
+  def test_wrong_way_correction_does_not_slide(self):
+    for path in ('guard', 'update'):
+      with self.subTest(path=path):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        controller._correction = -controller._correction  # left pointing away from centre
+        away = controller._correction
+        if path == 'guard':
+          self.scale = 0.
+          with patch(self.PATCH, side_effect=self.check):
+            final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+          self.assertEqual(final, .003)
+          self.assertEqual(controller._position_trim, 0.)
+        else:
+          self.run_scaled(controller, 0., 1)
+          self.assertLess(abs(controller._correction), .999 * abs(away))
+
+  def test_dead_band_trim_is_cut_at_once(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    controller._center_error = -.05  # inside the dead band, the trim no longer counts as a push toward centre
+    self.scale = 0.
+    with patch(self.PATCH, side_effect=self.check):
+      final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+    self.assertEqual(final, .003)
+    self.assertEqual(controller._position_trim, 0.)
+    self.assertEqual(controller._reject_pressure, 0.)
+
+  def test_stronger_reject_sets_pressure_from_tick_start(self):
+    controller = LaneCenteringController()
+    controller._pressure_start, controller._update_severity, controller._reject_pressure = .2, .5, .3
+    controller._raise_pressure(.4, .01)
+    self.assertEqual((controller._reject_pressure, controller._update_severity), (.3, .5))
+    controller._raise_pressure(.9, .01)
+    self.assertEqual(controller._reject_pressure, controller._press(.2, .9, .01))
+    self.assertEqual(controller._update_severity, .9)
+
+  def test_pressure_rises_faster_than_it_decays(self):
+    from openpilot.starpilot.lateral.lane_centering import REJECT_PRESSURE_DECAY_TAU, REJECT_PRESSURE_RISE_TAU
+    controller = LaneCenteringController()
+    self.assertAlmostEqual(controller._press(0., 1., .01), 1. - math.exp(-.01 / REJECT_PRESSURE_RISE_TAU))
+    self.assertAlmostEqual(controller._press(1., 0., .01), math.exp(-.01 / REJECT_PRESSURE_DECAY_TAU))
+    self.assertLess(REJECT_PRESSURE_RISE_TAU, REJECT_PRESSURE_DECAY_TAU)
+
+  def test_reject_holds_re_acquire_toward_centre(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    controller._correction *= .5  # room to re-acquire toward centre
+    controller._reject_pressure = 1.
+    held = controller._correction
+    self.run_scaled(controller, 1., 1)  # accepted tick: pressure only decays one step
+    held_step = abs(controller._correction) - abs(held)
+    other = LaneCenteringController()
+    self.settle(other)
+    other._correction *= .5
+    free = other._correction
+    self.run_scaled(other, 1., 1)
+    free_step = abs(other._correction) - abs(free)
+    self.assertGreater(free_step, 0.)
+    self.assertLess(held_step, .05 * free_step)
+
+  def test_guard_slide_cuts_trim_pushing_away_at_once(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    controller._position_trim = -controller._position_trim  # leftover trim pushing away from centre
+    self.scale = 0.
+    with patch(self.PATCH, side_effect=self.check):
+      final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+    self.assertLess(final, .00251)  # the push itself still slides
+    self.assertEqual(controller._position_trim, 0.)

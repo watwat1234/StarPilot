@@ -1311,3 +1311,113 @@ class TestCenteredDamping(unittest.TestCase):
           self.assertGreater(candidate.correction * baseline.correction, 0.)
         else:
           self.assertEqual(candidate, baseline)
+
+
+# wat: reject pressure. A tracking cut slides in at the pressure's rate; a road-edge or invalid-delay cut does not.
+class TestRejectPressure(unittest.TestCase):
+  PATCH = 'openpilot.starpilot.lateral.lane_centering.limit_tracking'
+
+  def setUp(self):
+    self.scale = 1.
+    self.source = TestCurvePositionFeedback.source(.6, .003)
+
+  def check(self, path, base, correction, *args, **kwargs):
+    return correction * self.scale
+
+  def settle(self, controller, ticks=400):
+    self.scale = 1.
+    with patch(self.PATCH, side_effect=self.check):
+      result = TestCurvePositionFeedback.run_fresh(controller, self.source, ticks)
+    self.assertGreater(abs(controller._position_trim), .05)
+    self.assertEqual(controller._reject_pressure, 0.)
+    return result
+
+  def run_scaled(self, controller, scale, ticks):
+    self.scale = scale
+    with patch(self.PATCH, side_effect=self.check):
+      return TestCurvePositionFeedback.run_fresh(controller, self.source, ticks)
+
+  def test_lone_reject_barely_moves_trim_or_correction(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    trim, correction = controller._position_trim, controller._correction
+    self.run_scaled(controller, 0., 5)
+    self.assertGreater(controller._reject_pressure, 0.)
+    self.assertGreater(controller._position_trim * trim, 0.)
+    self.assertGreater(abs(controller._position_trim), .95 * abs(trim))
+    self.assertGreater(abs(controller._correction), .95 * abs(correction))
+
+  def test_repeated_rejects_back_off_harder(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    kept = []
+    for _ in range(4):
+      trim = controller._position_trim
+      self.run_scaled(controller, 0., 5)
+      kept.append(controller._position_trim / trim)
+      self.run_scaled(controller, 1., 5)
+    self.assertTrue(all(later < earlier for earlier, later in zip(kept, kept[1:], strict=False)), kept)
+    self.assertGreater(kept[-1], 0.)
+
+  def test_sustained_reject_backs_off(self):
+    controller = LaneCenteringController()
+    before = self.settle(controller).correction
+    trim = controller._position_trim
+    result = self.run_scaled(controller, 0., 150)
+    self.assertGreater(controller._reject_pressure, .9)
+    self.assertGreaterEqual(result.correction * before, 0.)
+    self.assertLess(abs(result.correction), .1 * abs(before))
+    self.run_scaled(controller, 0., 50)  # the trim still integrates against the back-off, so it lags the correction
+    self.assertLess(abs(controller._position_trim), .1 * abs(trim))
+
+  def test_pressure_decays_after_rejects_stop(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    self.run_scaled(controller, 0., 30)
+    raised = controller._reject_pressure
+    self.run_scaled(controller, 1., 100)
+    self.assertLess(controller._reject_pressure, .4 * raised)
+
+  def test_guard_tracking_cut_slides(self):
+    controller = LaneCenteringController()
+    self.settle(controller)
+    trim = controller._position_trim
+    self.scale = 0.
+    with patch(self.PATCH, side_effect=self.check):
+      final = controller.guard_applied(self.source.model, .003, .0035, .003, 25., .1)
+    self.assertGreater(final, .00349)
+    self.assertGreater(controller._reject_pressure, 0.)
+    self.assertGreater(abs(controller._position_trim), .99 * abs(trim))
+
+  def test_road_edge_and_invalid_delay_cuts_stay_immediate(self):
+    for case in ('road_edge', 'no_delay'):
+      with self.subTest(case=case):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        correction = controller._correction
+        if case == 'road_edge':
+          controller._body = SimpleNamespace(valid=True)
+          with patch('openpilot.starpilot.lateral.lane_centering.limit_correction', side_effect=lambda *a: 0.), \
+               patch(self.PATCH, side_effect=self.check):
+            final = controller.guard_applied(self.source.model, .003, .0035, .003, 25., .1)
+        else:
+          final = controller.guard_applied(self.source.model, .003, .0035, .003, 25., None)
+        self.assertEqual(final, .003)
+        self.assertEqual(controller._position_trim, 0.)
+        self.assertNotEqual(correction, 0.)
+        self.assertEqual(controller._correction, 0.)
+        self.assertEqual(controller._reject_pressure, 0.)
+
+  def test_reset_and_fade_clear_the_pressure(self):
+    for clear in ('reset', 'fade'):
+      with self.subTest(clear=clear):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        self.run_scaled(controller, 0., 20)
+        self.assertGreater(controller._reject_pressure, .1)
+        if clear == 'reset':
+          controller.reset()
+        else:
+          controller._fade(0., .01, "unqualified_model")
+        self.assertEqual(controller._reject_pressure, 0.)
+        self.assertEqual(controller._update_severity, 0.)

@@ -44,6 +44,12 @@ POSITION_GAIN = 0.5
 POSITION_MAX_JERK = 0.1
 POSITION_TRACKING_ERROR = 0.1
 POSITION_ACQUIRE_ERROR = 0.2
+# wat: reject pressure (0-1). Each tracking reject pulls it toward the reject's severity (rise tau), accepted ticks
+# let it decay (decay tau). A tracking cut makes the trim, stored correction and sent command slide toward the
+# allowed value at rate pressure / BACKOFF_TAU, so a lone reject barely dents them and a run backs them off.
+REJECT_PRESSURE_RISE_TAU = 0.3
+REJECT_PRESSURE_DECAY_TAU = 1.0
+BACKOFF_TAU = 0.3
 
 
 class ControlMode(StrEnum):
@@ -289,6 +295,10 @@ class LaneCenteringController:
     self._position_trim = 0.0
     self._position_age = 0.0
     self._position_clock = 0.0
+    self._reject_pressure = 0.0  # wat
+    self._pressure_start = 0.0  # wat: pressure before this tick's update
+    self._update_severity = 0.0  # wat: strongest severity applied this tick
+    self._last_dt = 0.01  # wat: dt of the last update, used by the guard
     self._command_history: deque[tuple[float, float, float]] = deque(maxlen=150)
     self._geometry_cache = None
     self._tracker = SingleLineTracker()
@@ -302,6 +312,8 @@ class LaneCenteringController:
     self._position_trim = 0.0
     self._position_age = 0.0
     self._position_clock = 0.0
+    self._reject_pressure = 0.0  # wat
+    self._update_severity = 0.0  # wat
     self._command_history.clear()
     self._geometry_cache = None
     self._tracker.reset()
@@ -333,6 +345,8 @@ class LaneCenteringController:
   def _fade(self, base: float, dt: float, reason: str) -> LaneCenteringResult:
     self._position_trim = 0.0
     self._position_age = 0.0
+    self._reject_pressure = 0.0  # wat
+    self._update_severity = 0.0  # wat
     self._command_history.clear()
     self._correction *= math.exp(-dt / RELEASE_TAU)
     if abs(self._correction) < 1e-12:
@@ -352,6 +366,21 @@ class LaneCenteringController:
     budget = max(0., spacing - MIN_CENTER_TO_LINE - abs(offset)) if damp_recovery and spacing is not None else 0.
     return limit_tracking((x, y + offset), base, correction, measured, speed, delay, recovery_budget=budget)
 
+  def _press(self, start: float, severity: float, dt: float) -> float:  # wat: one pressure step toward severity
+    tau = REJECT_PRESSURE_RISE_TAU if severity > start else REJECT_PRESSURE_DECAY_TAU
+    return start + (severity - start) * (1. - math.exp(-dt / tau))
+
+  def _raise_pressure(self, severity: float, dt: float) -> None:  # wat: the stronger reject this tick sets the step
+    if severity > self._update_severity:
+      self._reject_pressure = self._press(self._pressure_start, severity, dt)
+      self._update_severity = severity
+
+  def _back_off(self, value: float, cap: float, dt: float) -> float:  # wat: shrink |value| toward |cap| at the pressure's rate
+    cap = abs(cap)
+    if abs(value) <= cap:
+      return value
+    return math.copysign(cap + (abs(value) - cap) * math.exp(-dt * self._reject_pressure / BACKOFF_TAU), value)
+
   def guard_applied(self, model, base: float, candidate: float, measured: float, speed: float, delay) -> float:
     if self._body_required and (self._body is None or not self._body.valid):
       self.reset()
@@ -365,6 +394,14 @@ class LaneCenteringController:
     allowed = tracked
     if checked_delay is not None and self._body is not None:
       allowed = limit_correction(model, base, tracked, measured, speed, checked_delay, self._body)
+    # wat: a tracking cut slides in at the reject pressure's rate; a road-edge or invalid-delay cut stays immediate.
+    if allowed == tracked and checked_delay is not None and 0. <= checked_delay <= 1. and allowed != delta:
+      self._raise_pressure(1. - clip_scalar(allowed / delta, 0., 1.), self._last_dt)
+      sent = self._back_off(delta, allowed, self._last_dt) if delta * allowed >= 0. else allowed
+      self._correction = self._back_off(self._correction, allowed, self._last_dt)
+      self._position_trim = self._back_off(self._position_trim, allowed * speed * speed, self._last_dt)
+      self._remember_command(base + sent)
+      return base + sent
     if allowed != delta:
       if checked_delay is None or not 0. <= checked_delay <= 1. or allowed != tracked:
         self._correction *= abs(allowed / delta)
@@ -445,6 +482,7 @@ class LaneCenteringController:
       target = clip_scalar(target * strength, -MAX_CORRECTION, MAX_CORRECTION)
     measured = _finite_number(observation.measured_curvature)
     delay = _finite_number(observation.lateral_delay_s)
+    backed = None  # wat: backed-off correction when a tracking cut slides this tick
     if measured is not None and delay is not None:
       spacing = (self._tracker.width * .5 if self._tracker.side is None and self._tracker.width is not None
                  else self._tracker.spacing)
@@ -487,14 +525,25 @@ class LaneCenteringController:
         self._position_trim = 0.
         self._position_age = 0.
       allowed = self._tracking_correction(base, target, measured, speed, delay, damp_recovery=True)
+      # wat: pressure steps once per tick here; the guard may raise it further this tick. Cuts slide, not step.
+      self._last_dt = dt
+      self._pressure_start = self._reject_pressure
+      severity = 1. - clip_scalar(allowed / target, 0., 1.) if target != 0. else 0.
+      self._reject_pressure = self._press(self._pressure_start, severity, dt)
+      self._update_severity = severity
       if allowed != target and target != 0.:
-        self._position_trim = clip_scalar(self._position_trim, -abs(allowed) * speed * speed, abs(allowed) * speed * speed)
+        self._position_trim = self._back_off(self._position_trim, allowed * speed * speed, dt)
+        if self._correction * allowed >= 0. and abs(self._correction) > abs(allowed):
+          backed = self._back_off(self._correction, allowed, dt)
       target = allowed
     else:
       self._position_trim = 0.
       self._position_age = 0.
     step = (target - self._correction) * (1.0 - math.exp(-dt / ACQUIRE_TAU))
     max_step = MAX_CORRECTION_JERK * dt / speed / speed
-    self._correction += clip_scalar(step, -max_step, max_step)
+    if backed is not None:  # wat
+      self._correction = backed
+    else:
+      self._correction += clip_scalar(step, -max_step, max_step)
     self._correction = clip_scalar(self._correction, -MAX_CORRECTION, MAX_CORRECTION)
     return self._result(base, "qualified")

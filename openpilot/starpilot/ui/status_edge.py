@@ -6,6 +6,14 @@ import math
 import numpy as np
 
 from openpilot.starpilot.ui import clip
+from openpilot.starpilot.ui.blindspot_border_fade import BlindSpotBorderFade, blend_tint  # wat: blindspot border fade
+from openpilot.starpilot.ui.blindspot_border_shape import (  # wat: blindspot border shape
+  extra_stroke_px,
+  render_software_half_tile,
+  resolve_half_effects,
+  tile_shape_weights,
+)
+from openpilot.starpilot.ui.border_ambient_rotate import BorderAmbientRotate, software_shift  # wat: border ambient rotate
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.system.ui.lib.application import GL_VERSION
 
@@ -135,6 +143,8 @@ in vec2 fragTexCoord;
 in vec4 fragColor;
 uniform sampler2D texture0;
 uniform float curvePulse;
+uniform float phaseOffset; // wat: border ambient rotate
+uniform vec2 halfEffect; // wat: blindspot border shape
 uniform vec4 geometry; // outer width, outer height, inner radius, stroke
 out vec4 finalColor;
 void main() {
@@ -188,8 +198,19 @@ void main() {
   float dist=abs(p.y)>=abs(p.x) ? (p.y<0.0 ? hit.x*w : w+h+(1.0-hit.x)*w)
                                 : (p.x>0.0 ? w+hit.y*h : 2.0*w+h+(1.0-hit.y)*h);
   float phase=(dist-w*0.5)/(2.0*(w+h));
-  vec3 rgb = all(equal(fragColor.rgb, vec3(1.0))) ? texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb : fragColor.rgb;
-  finalColor=vec4(rgb*bezelEdge,coverage);
+  vec3 base = texture(texture0,vec2(fract(phase-phaseOffset+0.5/1024.0),0.5)).rgb; // wat: blindspot border fade, border ambient rotate
+  float centerFade = smoothstep(0.0, 0.25, abs(p.x)); // wat: blindspot border shape
+  float sideWeight = smoothstep(0.25, 0.5, abs(p.x)); // wat: blindspot border shape
+  float extra = geometry.w * 0.5 * halfEffect.x * sideWeight; // wat: blindspot border shape
+  float thickCov = clamp(0.5+(d+geometry.w+extra)/aa,0.0,1.0); // wat: blindspot border shape
+  vec3 bsmRed = vec3(201.0, 34.0, 49.0) / 255.0; // wat: blindspot border shape
+  vec3 blkCol = (halfEffect.x > 0.0 || all(equal(fragColor.rgb, vec3(1.0)))) ? vec3(255.0, 214.0, 0.0) / 255.0 : fragColor.rgb; // wat: blindspot border shape
+  vec3 normalRgb = mix(base, bsmRed, halfEffect.x * centerFade); // wat: blindspot border shape
+  normalRgb = mix(normalRgb, blkCol, halfEffect.y * centerFade); // wat: blindspot border shape
+  float extraBand = halfEffect.x > 0.0 ? max(thickCov - coverage, 0.0) * halfEffect.x * centerFade : 0.0; // wat: blindspot border shape
+  float outAlpha = clamp(coverage + extraBand, 0.0, 1.0); // wat: blindspot border shape
+  vec3 rgb = mix(normalRgb, bsmRed, extraBand / max(outAlpha, 0.0001)); // wat: blindspot border shape
+  finalColor=vec4(rgb*bezelEdge,outAlpha); // wat: blindspot border shape
 }
 """
 FRAGMENT = GL_VERSION + FRAGMENT_BODY
@@ -224,6 +245,14 @@ class StatusEdge:
     self.boost_started = None
     self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
+    self._bsm_fade = BlindSpotBorderFade()  # wat: blindspot border fade
+    self._border_rotate = BorderAmbientRotate()  # wat: border ambient rotate
+    self._uploaded_phase = None  # wat: border ambient rotate
+    self.phase_location = -1  # wat: border ambient rotate
+    self.phase_value = np.zeros(1, dtype=np.float32)  # wat: border ambient rotate
+    self._uploaded_half_effect = None  # wat: blindspot border shape
+    self.half_effect_location = -1  # wat: blindspot border shape
+    self.half_effect_value = np.zeros(2, dtype=np.float32)  # wat: blindspot border shape
 
   def _gl_ready(self):
     return rl.is_window_ready() or self._headless_context
@@ -235,6 +264,8 @@ class StatusEdge:
     self.location = rl.get_shader_location(self.shader, 'geometry')
     self.pulse_location = rl.get_shader_location(self.shader, 'curvePulse')
     self.pulse_value = np.zeros(1, dtype=np.float32)
+    self.phase_location = rl.get_shader_location(self.shader, 'phaseOffset')  # wat: border ambient rotate
+    self.half_effect_location = rl.get_shader_location(self.shader, 'halfEffect')  # wat: blindspot border shape
     if self.location >= 0:
       image = rl.gen_image_color(SAMPLES, 1, rl.WHITE)
       try:
@@ -252,9 +283,10 @@ class StatusEdge:
     x, y = rect.x - stroke, rect.y - stroke
     w, h = rect.width + 2 * stroke, rect.height + 2 * stroke
     radius = min(rect.width, rect.height) * roundness / 2
-    band = min(math.ceil(radius + stroke + 1), h / 2, w / 2)
+    extra = extra_stroke_px(stroke)  # wat: blindspot border shape
+    band = min(math.ceil(radius + stroke + extra + 1), h / 2, w / 2)  # wat: blindspot border shape
     # Batch straight strips and four corner tiles. The shader never covers the road interior.
-    narrow = min(stroke + 1, band)
+    narrow = min(stroke + extra + 1, band)  # wat: blindspot border shape
     bands = [(i, j, band, band) for i in (0, w - band) for j in (0, h - band)]
     bands += [(band, j, w - 2 * band, narrow) for j in (0, h - narrow)]
     bands += [(i, band, narrow, h - 2 * band) for i in (0, w - narrow)]
@@ -377,26 +409,33 @@ class StatusEdge:
     return role, 0.
 
   def draw(self, rect, segments, stroke, color, warning, *, curvature=None, longitudinal_active=False, boost=False, boost_allowed=True,
-           roundness=0.12, halves=(None, None)):
+           roundness=0.12, halves=(None, None), blinker_halves=(None, None)):  # wat: blindspot border shape
     role, pulse = self.glow((color.r, color.g, color.b), warning, curvature, longitudinal_active, boost, boost_allowed=boost_allowed)
     role, single_lap = self.cruise_handoff(role, longitudinal_active and not warning)
     if role != (color.r, color.g, color.b):
       color = rl.Color(*role, color.a)
+    raw_halves = halves  # wat: blindspot border shape
+    halves = self._bsm_fade.update(halves, rl.get_time())  # wat: blindspot border fade
+    effects = resolve_half_effects(self._bsm_fade.alphas, raw_halves, blinker_halves)  # wat: blindspot border shape
+    has_half_effect = halves != (None, None) or any(b > 0.0 or s > 0.0 for b, s, _ in effects)  # wat: blindspot border shape
     if getattr(getattr(rl, "cpu", None), "software", False):
-      self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves)
+      self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves, effects, has_half_effect)  # wat: blindspot border shape
       return
     self.prepare()
     if self.texture is None:
       if not self._gl_ready():
         return
-      if halves == (None, None):
+      if not has_half_effect:  # wat: blindspot border shape
         self.draw_solid(rect, roundness, segments, stroke, color)
       else:
         width = rect.width + 2 * stroke
-        for side, tint in enumerate(halves):
+        for side, (tint, (_, blk_a, blk_rgb)) in enumerate(zip(halves, effects, strict=True)):  # wat: blindspot border shape
           clip.begin_scissor_mode(rect.x - stroke + side * width / 2, rect.y - stroke, width / 2, rect.height + 2 * stroke)
           try:
-            self.draw_solid(rect, roundness, segments, stroke, tint or color)
+            side_color = blend_tint(color, tint)  # wat: blindspot border fade
+            if blk_a > 0.0:  # wat: blindspot border shape
+              side_color = blend_tint(side_color, rl.Color(*blk_rgb, round(255 * blk_a)))  # wat: blindspot border shape
+            self.draw_solid(rect, roundness, segments, stroke, side_color)  # wat: blindspot border fade
           finally:
             clip.end_scissor_mode()
       return
@@ -423,17 +462,38 @@ class StatusEdge:
       self.established_role = role
       self.sweep.advance(now)
       rl.update_texture(self.texture, self.sweep.pixels)
+    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
     assert self.shader is not None
     rl.begin_shader_mode(self.shader)
     try:
       if resized or getattr(self, '_uploaded_geometry', None) is not self.geometry:
         rl.set_shader_value(self.shader, self.location, self.geometry, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC4)
         self._uploaded_geometry = self.geometry
-      groups = ((self.tiles, rl.WHITE),) if halves == (None, None) else zip(self.half_tiles, halves, strict=True)
-      for tiles, tint in groups:
-        for src, dest in tiles:
-          rl.draw_texture_pro(self.texture, src, dest, self.zero, 0.0, tint or rl.WHITE)
-      if pulse and halves == (None, None) and self.pulse_location >= 0:
+      if self.phase_location >= 0 and phase_offset != self._uploaded_phase:  # wat: border ambient rotate
+        self.phase_value[0] = phase_offset
+        rl.set_shader_value(self.shader, self.phase_location, self.phase_value, rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT)
+        self._uploaded_phase = phase_offset
+      if not has_half_effect:  # wat: blindspot border shape
+        if self.half_effect_location >= 0 and self._uploaded_half_effect != (0.0, 0.0):
+          rl.rl_draw_render_batch_active()
+          self.half_effect_value[0] = 0.0
+          self.half_effect_value[1] = 0.0
+          rl.set_shader_value(self.shader, self.half_effect_location, self.half_effect_value, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC2)
+          self._uploaded_half_effect = (0.0, 0.0)
+        for src, dest in self.tiles:
+          rl.draw_texture_pro(self.texture, src, dest, self.zero, 0.0, rl.WHITE)
+      else:
+        for tiles, tint, (bsm_a, blk_a, _) in zip(self.half_tiles, halves, effects, strict=True):
+          eff = (bsm_a, blk_a)
+          if self.half_effect_location >= 0 and eff != self._uploaded_half_effect:
+            rl.rl_draw_render_batch_active()
+            self.half_effect_value[0] = bsm_a
+            self.half_effect_value[1] = blk_a
+            rl.set_shader_value(self.shader, self.half_effect_location, self.half_effect_value, rl.ShaderUniformDataType.SHADER_UNIFORM_VEC2)
+            self._uploaded_half_effect = eff
+          for src, dest in tiles:
+            rl.draw_texture_pro(self.texture, src, dest, self.zero, 0.0, tint or rl.WHITE)
+      if pulse and not has_half_effect and self.pulse_location >= 0:  # wat: blindspot border shape
         # Screen blend the tinted halo over the finished border and road.
         rl.rl_draw_render_batch_active()
         self.pulse_value[0] = pulse
@@ -450,7 +510,7 @@ class StatusEdge:
     finally:
       rl.end_shader_mode()
 
-  def _draw_software(self, rect, stroke, roundness, role, warning, single_lap, pulse, halves):
+  def _draw_software(self, rect, stroke, roundness, role, warning, single_lap, pulse, halves, effects, has_half_effect):  # wat: blindspot border shape
     bounds = rect.x, rect.y, rect.width, rect.height, stroke, roundness
     resized = bounds != self.bounds
     changed = resized
@@ -459,6 +519,7 @@ class StatusEdge:
       self.layout(rect, stroke, roundness)
       self._software_tiles = [self._edge_tile(src, dst) for src, dst in self.tiles]
       self._software_halves = [[self._edge_tile(src, dst) for src, dst in group] for group in self.half_tiles]
+      self._software_half_shapes = [[self._edge_tile_shape(src, dst) for src, dst in group] for group in self.half_tiles]  # wat: blindspot border shape
       self._close_software_glow()
     if warning or (role not in COLORS and role != OFF):
       if warning or role != OVERRIDE:
@@ -479,28 +540,37 @@ class StatusEdge:
       self.sweep.advance(now)
       changed = True
 
-    tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b) for tint in halves)
-    if changed or tint_key != getattr(self, '_software_tint', None):
+    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
+    shift = software_shift(phase_offset, SAMPLES)  # wat: border ambient rotate
+    tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b, tint.a) for tint in halves)  # wat: blindspot border fade
+    effect_key = effects if has_half_effect else None  # wat: blindspot border shape
+    if (changed or tint_key != getattr(self, '_software_tint', None) or
+        effect_key != getattr(self, '_software_effects', None) or
+        shift != getattr(self, '_software_shift', None)):  # wat: border ambient rotate, blindspot border shape
       self._software_tint = tint_key
+      self._software_effects = effect_key  # wat: blindspot border shape
+      self._software_shift = shift  # wat: border ambient rotate
       self._software_draw_tiles = []
-      groups = ((self._software_tiles, None),) if halves == (None, None) else zip(self._software_halves, halves, strict=True)
-      for tiles, tint in groups:
-        for dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, pixels in tiles:
+      sweep_pixels = np.roll(self.sweep.pixels, shift, axis=0) if shift else self.sweep.pixels  # wat: border ambient rotate
+      if not has_half_effect:
+        for dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, pixels in self._software_tiles:
           flat = pixels.reshape(-1, 4)
-          if tint is None:
-            flat[solid_idx, :3] = self.sweep.pixels[solid_phase, :3]
-            flat[partial_idx, :3] = np.rint(self.sweep.pixels[partial_phase, :3] * coverage)
-          else:
-            flat[solid_idx, :3] = tint.r, tint.g, tint.b
-            flat[partial_idx, :3] = np.rint(np.array((tint.r, tint.g, tint.b)) * coverage)
+          flat[solid_idx, :3] = sweep_pixels[solid_phase, :3]  # wat: border ambient rotate
+          flat[partial_idx, :3] = np.rint(sweep_pixels[partial_phase, :3] * coverage)  # wat: border ambient rotate
           self._software_draw_tiles.append((dest, pixels))
+      else:
+        for tiles, shapes, (bsm_a, blk_a, blk_rgb) in zip(self._software_halves, self._software_half_shapes, effects, strict=True):
+          for (dest, _s, _p, _sp, _pp, _cov, pixels), (phase_all, dist, outer, normal_cov, c_fade, s_weight) in zip(tiles, shapes, strict=True):
+            render_software_half_tile(pixels.reshape(-1, 4), phase_all, dist, outer, normal_cov, c_fade, s_weight,
+                                      stroke, sweep_pixels, bsm_a, blk_a, blk_rgb)
+            self._software_draw_tiles.append((dest, pixels))
     rl.cpu.target_raylib()
     for dest, pixels in self._software_draw_tiles:
       h, w = pixels.shape[:2]
       rl.cpu.blit(pixels, w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), dest, self.zero, 0.0, rl.WHITE, False)
 
     intensity = round(min(abs(pulse) / .48, 1.0) * 255)
-    if intensity and halves == (None, None):
+    if intensity and not has_half_effect:  # wat: blindspot border shape
       warm = pulse > 0
       tiles = self._software_glow.get(warm)
       if tiles is None:
@@ -556,6 +626,17 @@ class StatusEdge:
     phase = phase.ravel()
     return dest, solid, partial, phase[solid], phase[partial], coverage[partial, None], pixels
 
+  def _edge_tile_shape(self, source, dest):  # wat: blindspot border shape
+    w, h, _, stroke = self.geometry
+    px, py, distance = self._tile_geometry(source, dest)
+    divisor = .5 / np.maximum(np.maximum(abs(px), abs(py)), .00001)
+    hx, hy = .5 + px * divisor, .5 + py * divisor
+    perimeter = np.where(abs(py) >= abs(px),
+                         np.where(py < 0, hx * w, w + h + (1 - hx) * w),
+                         np.where(px > 0, w + hy * h, 2 * w + h + (1 - hy) * h))
+    phase_all = (np.rint((perimeter - w / 2) * SAMPLES / (2 * (w + h))).astype(np.int32) % SAMPLES).ravel()
+    return (phase_all, *tile_shape_weights(px, distance, float(stroke)))
+
   def _glow_tile(self, source, dest, warm):
     width, height, radius, stroke = self.geometry
     compact = self._compact_boost and not warm
@@ -607,3 +688,9 @@ class StatusEdge:
     self.cruise_mode = self.pending_since = None
     self.established_role = None
     self.solid_role = None
+    self._bsm_fade.reset()  # wat: blindspot border fade
+    self._border_rotate.reset()  # wat: border ambient rotate
+    self._uploaded_phase = None  # wat: border ambient rotate
+    self._software_shift = None  # wat: border ambient rotate
+    self._uploaded_half_effect = None  # wat: blindspot border shape
+    self._software_effects = None  # wat: blindspot border shape

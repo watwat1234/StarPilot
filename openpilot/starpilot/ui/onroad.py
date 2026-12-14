@@ -26,6 +26,7 @@ from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
 from openpilot.starpilot.ui.status_edge import StatusEdge
 from openpilot.starpilot.ui.onroad_alerts import AlertRenderer
+from openpilot.starpilot.ui.blindspot_border_shape import blinker_halves  # wat: blindspot border shape
 from openpilot.starpilot.ui.onroad_border import compact_border, compact_roundness, half_colors
 from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets, compact_wheel_warning
 from openpilot.starpilot.ui.onroad_personality import PersonalityWidget
@@ -523,10 +524,12 @@ class OnroadView:
       render_glow(road, state, border_width=stroke, time_s=state.observed_ns / 1e9 if state.observed_ns else rl.get_time(),
                   phase=getattr(self, "_curve_glow_phase", None))
     rl.draw_rectangle_lines_ex(frame, stroke, rl.BLACK)
+    now_s = state.observed_ns / 1e9 if state.observed_ns else rl.get_time()  # wat: blindspot border shape
     self.status_edge.draw(road, 10, stroke, edge, state.alert.size != AlertSize.NONE or state.alert.critical,
                           curvature=curvature, longitudinal_active=state.longitudinal_active, boost=state.extra_boost_active,
                           boost_allowed=boost_display_allowed(state),
-                          halves=half_colors(state, state.observed_ns / 1e9 if state.observed_ns else rl.get_time()))
+                          halves=half_colors(state, now_s),
+                          blinker_halves=blinker_halves(state, now_s))  # wat: blindspot border shape
     self._preview_badge(state)
 
   def _boost_state(self, state, edge_state):
@@ -624,11 +627,13 @@ class OnroadView:
     try:
       border, stroke = compact_border(state.customization)
       rl.draw_rectangle_lines_ex(frame, stroke, rl.BLACK)
+      now_s = state.observed_ns / 1e9 if state.observed_ns else rl.get_time()  # wat: blindspot border shape
       self.status_edge.draw(border, 16, stroke, color, edge_state.alert.size != AlertSize.NONE or edge_state.alert.critical,
                             curvature=active_curve_curvature(edge_state), longitudinal_active=state.longitudinal_active,
                             boost=edge_state.extra_boost_active, boost_allowed=boost_display_allowed(edge_state),
                             roundness=compact_roundness(stroke),
-                            halves=half_colors(state, state.observed_ns / 1e9 if state.observed_ns else rl.get_time()))
+                            halves=half_colors(state, now_s),
+                            blinker_halves=blinker_halves(state, now_s))  # wat: blindspot border shape
     finally:
       clip.end_scissor_mode()
 

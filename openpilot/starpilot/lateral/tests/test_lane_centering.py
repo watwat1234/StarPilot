@@ -1363,7 +1363,8 @@ class TestRejectPressure(unittest.TestCase):
     controller = LaneCenteringController()
     before = self.settle(controller).correction
     trim = controller._position_trim
-    result = self.run_scaled(controller, 0., 150)
+    from openpilot.starpilot.lateral.lane_centering import BACKOFF_TAU
+    result = self.run_scaled(controller, 0., round(5 * BACKOFF_TAU * 100))  # five back-off time constants
     self.assertGreater(controller._reject_pressure, .9)
     self.assertGreaterEqual(result.correction * before, 0.)
     self.assertLess(abs(result.correction), .1 * abs(before))

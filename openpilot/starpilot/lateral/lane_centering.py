@@ -49,7 +49,7 @@ POSITION_ACQUIRE_ERROR = 0.2
 # allowed value at rate pressure / BACKOFF_TAU, so a lone reject barely dents them and a run backs them off.
 REJECT_PRESSURE_RISE_TAU = 0.3
 REJECT_PRESSURE_DECAY_TAU = 1.0
-BACKOFF_TAU = 0.3
+BACKOFF_TAU = 0.6
 
 
 class ControlMode(StrEnum):

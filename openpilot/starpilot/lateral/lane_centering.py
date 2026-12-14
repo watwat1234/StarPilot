@@ -299,6 +299,7 @@ class LaneCenteringController:
     self._pressure_start = 0.0  # wat: pressure before this tick's update
     self._update_severity = 0.0  # wat: strongest severity applied this tick
     self._last_dt = 0.01  # wat: dt of the last update, used by the guard
+    self._center_error: float | None = None  # wat: this tick's position error (centre side), None if unknown
     self._command_history: deque[tuple[float, float, float]] = deque(maxlen=150)
     self._geometry_cache = None
     self._tracker = SingleLineTracker()
@@ -314,6 +315,7 @@ class LaneCenteringController:
     self._position_clock = 0.0
     self._reject_pressure = 0.0  # wat
     self._update_severity = 0.0  # wat
+    self._center_error = None  # wat
     self._command_history.clear()
     self._geometry_cache = None
     self._tracker.reset()
@@ -347,6 +349,7 @@ class LaneCenteringController:
     self._position_age = 0.0
     self._reject_pressure = 0.0  # wat
     self._update_severity = 0.0  # wat
+    self._center_error = None  # wat
     self._command_history.clear()
     self._correction *= math.exp(-dt / RELEASE_TAU)
     if abs(self._correction) < 1e-12:
@@ -375,6 +378,10 @@ class LaneCenteringController:
       self._reject_pressure = self._press(self._pressure_start, severity, dt)
       self._update_severity = severity
 
+  def _toward_center(self, value: float) -> bool:  # wat: only a push toward a clearly off-centre lane centre may slide
+    error = self._center_error
+    return error is not None and abs(error) > CENTER_ERROR_DEADBAND and value * error > 0.
+
   def _back_off(self, value: float, cap: float, dt: float) -> float:  # wat: shrink |value| toward |cap| at the pressure's rate
     cap = abs(cap)
     if abs(value) <= cap:
@@ -394,12 +401,16 @@ class LaneCenteringController:
     allowed = tracked
     if checked_delay is not None and self._body is not None:
       allowed = limit_correction(model, base, tracked, measured, speed, checked_delay, self._body)
-    # wat: a tracking cut slides in at the reject pressure's rate; a road-edge or invalid-delay cut stays immediate.
-    if allowed == tracked and checked_delay is not None and 0. <= checked_delay <= 1. and allowed != delta:
+    # wat: a tracking cut of a push toward centre slides in at the reject pressure's rate; a road-edge or
+    # invalid-delay cut, or any cut near or past centre, stays immediate.
+    if (allowed == tracked and checked_delay is not None and 0. <= checked_delay <= 1. and allowed != delta and
+        self._toward_center(delta)):
       self._raise_pressure(1. - clip_scalar(allowed / delta, 0., 1.), self._last_dt)
       sent = self._back_off(delta, allowed, self._last_dt) if delta * allowed >= 0. else allowed
       self._correction = self._back_off(self._correction, allowed, self._last_dt)
-      self._position_trim = self._back_off(self._position_trim, allowed * speed * speed, self._last_dt)
+      limit = abs(allowed) * speed * speed
+      self._position_trim = (self._back_off(self._position_trim, limit, self._last_dt) if self._toward_center(self._position_trim)
+                             else clip_scalar(self._position_trim, -limit, limit))
       self._remember_command(base + sent)
       return base + sent
     if allowed != delta:
@@ -483,6 +494,7 @@ class LaneCenteringController:
     measured = _finite_number(observation.measured_curvature)
     delay = _finite_number(observation.lateral_delay_s)
     backed = None  # wat: backed-off correction when a tracking cut slides this tick
+    self._center_error = None  # wat
     if measured is not None and delay is not None:
       spacing = (self._tracker.width * .5 if self._tracker.side is None and self._tracker.width is not None
                  else self._tracker.spacing)
@@ -492,6 +504,7 @@ class LaneCenteringController:
         if near is not None:
           bound = min(MAX_OFFSET, max(0., spacing - MIN_CENTER_TO_LINE))
           position_error = near + clip_scalar(offset, -bound, bound)
+          self._center_error = position_error  # wat
           indices = (1, 2) if self._tracker.side is None else (self._tracker.side + 1,)
           line_std = max(float(observation.model.laneLineStds[i]) for i in indices)
           acquire_error = max(CENTER_ERROR_DEADBAND, min(POSITION_ACQUIRE_ERROR, 2. * line_std))
@@ -532,8 +545,11 @@ class LaneCenteringController:
       self._reject_pressure = self._press(self._pressure_start, severity, dt)
       self._update_severity = severity
       if allowed != target and target != 0.:
-        self._position_trim = self._back_off(self._position_trim, allowed * speed * speed, dt)
-        if self._correction * allowed >= 0. and abs(self._correction) > abs(allowed):
+        limit = abs(allowed) * speed * speed
+        self._position_trim = (self._back_off(self._position_trim, limit, dt) if self._toward_center(self._position_trim)
+                               else clip_scalar(self._position_trim, -limit, limit))
+        if (self._toward_center(target) and self._correction * allowed >= 0. and
+            abs(self._correction) > abs(allowed)):
           backed = self._back_off(self._correction, allowed, dt)
       target = allowed
     else:

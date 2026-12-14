@@ -1383,11 +1383,28 @@ class TestRejectPressure(unittest.TestCase):
     self.settle(controller)
     trim = controller._position_trim
     self.scale = 0.
+    self.assertLess(controller._center_error, -.08)  # centre is to the right; a negative push points toward it
     with patch(self.PATCH, side_effect=self.check):
-      final = controller.guard_applied(self.source.model, .003, .0035, .003, 25., .1)
-    self.assertGreater(final, .00349)
+      final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
+    self.assertLess(final, .00251)
     self.assertGreater(controller._reject_pressure, 0.)
     self.assertGreater(abs(controller._position_trim), .99 * abs(trim))
+
+  def test_push_away_from_centre_is_cut_at_once(self):
+    for case in ('guard', 'trim'):
+      with self.subTest(case=case):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        self.scale = 0.
+        if case == 'guard':
+          with patch(self.PATCH, side_effect=self.check):
+            final = controller.guard_applied(self.source.model, .003, .0035, .003, 25., .1)
+          self.assertEqual(final, .003)
+          self.assertEqual(controller._position_trim, 0.)
+        else:
+          controller._position_trim = -controller._position_trim  # leftover trim pushing away from centre
+          self.run_scaled(controller, 0., 1)
+          self.assertEqual(controller._position_trim, 0.)
 
   def test_road_edge_and_invalid_delay_cuts_stay_immediate(self):
     for case in ('road_edge', 'no_delay'):

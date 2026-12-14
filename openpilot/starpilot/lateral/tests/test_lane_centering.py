@@ -1603,3 +1603,16 @@ class TestRejectPressure(unittest.TestCase):
       final = controller.guard_applied(self.source.model, .003, .0025, .003, 25., .1)
     self.assertLess(final, .00251)  # the push itself still slides
     self.assertEqual(controller._position_trim, 0.)
+
+  def test_pressure_decays_while_tracking_cannot_be_checked(self):
+    from openpilot.starpilot.lateral.lane_centering import REJECT_PRESSURE_DECAY_TAU
+    for missing in ('lateral_delay_s', 'measured_curvature'):
+      with self.subTest(missing=missing):
+        controller = LaneCenteringController()
+        self.settle(controller)
+        self.run_scaled(controller, 0., 150)
+        raised = controller._reject_pressure
+        self.assertGreater(raised, .9)
+        TestCurvePositionFeedback.run_fresh(controller, replace(self.source, **{missing: None}), 100, following=False)
+        self.assertAlmostEqual(controller._reject_pressure, raised * math.exp(-1. / REJECT_PRESSURE_DECAY_TAU), places=3)
+        self.assertEqual(controller._update_severity, 0.)

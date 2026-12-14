@@ -556,6 +556,9 @@ class LaneCenteringController:
     else:
       self._position_trim = 0.
       self._position_age = 0.
+      self._pressure_start = self._reject_pressure  # wat: no tracking check this tick, so the pressure decays
+      self._reject_pressure = self._press(self._pressure_start, 0., dt)  # wat
+      self._update_severity = 0.  # wat
     step = (target - self._correction) * (1.0 - math.exp(-dt / ACQUIRE_TAU))
     if self._toward_center(step) and self._correction * step >= 0.:  # wat: rejects hold re-acquiring toward centre
       step *= 1. - self._reject_pressure

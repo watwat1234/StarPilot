@@ -1368,8 +1368,14 @@ class TestRejectPressure(unittest.TestCase):
     self.assertGreater(controller._reject_pressure, .9)
     self.assertGreaterEqual(result.correction * before, 0.)
     self.assertLess(abs(result.correction), .1 * abs(before))
-    self.run_scaled(controller, 0., 50)  # the trim still integrates against the back-off, so it lags the correction
-    self.assertLess(abs(controller._position_trim), .1 * abs(trim))
+    # the trim still integrates toward centre against the back-off, so it settles at a bounded balance (it has no
+    # effect while the reject lasts: the target is cut to the allowed value)
+    self.run_scaled(controller, 0., 200)
+    settled = controller._position_trim
+    self.run_scaled(controller, 0., 100)
+    self.assertGreater(controller._position_trim * trim, 0.)
+    self.assertLess(abs(controller._position_trim), .25 * abs(trim))
+    self.assertLess(abs(controller._position_trim - settled), .01 * abs(trim))
 
   def test_pressure_decays_after_rejects_stop(self):
     controller = LaneCenteringController()

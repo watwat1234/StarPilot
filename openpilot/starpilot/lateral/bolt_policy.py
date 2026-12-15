@@ -16,6 +16,7 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.pid import PIDController
 from openpilot.starpilot.lateral import bolt_shaping as shaping
+from openpilot.starpilot.lateral import bolt_slow_turn  # wat: Bolt 2022/23 slow-turn damping + exit hold
 from openpilot.starpilot.lateral.torque_shaping import (
   FF_ROLL_OFFSET_FADE_BP,
   FF_ROLL_OFFSET_FADE_V,
@@ -95,6 +96,8 @@ class BoltTorquePolicy:
     self.previous_setpoint = 0.0
     self.previous_output = 0.0
     self.previous_pressed = False
+    if self.generation == 2022:  # wat: FLM-snapshot-safe slow-turn state
+      bolt_slow_turn.init_state(self)
 
   def steer_ratio_scale(self, speed):
     if self.generation == 2017:
@@ -115,6 +118,8 @@ class BoltTorquePolicy:
       self.measurement_filter.x = self.jerk_filter.x = 0.0
       self.previous_setpoint = future
       self.previous_pressed = cs.steeringPressed
+      if self.generation == 2022:  # wat: reset slow-turn state when inactive
+        bolt_slow_turn.reset_state(self)
       pid_log.active = False
       return 0.0, 0.0, pid_log
     if self.previous_pressed and not cs.steeringPressed:
@@ -130,7 +135,8 @@ class BoltTorquePolicy:
     raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     setpoint = expected + jerk * delay
-    unwind = (setpoint - self.previous_setpoint) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
+    # wat: magnitude-based unwind so right-hand turns unwind symmetrically
+    unwind = (abs(setpoint) - abs(self.previous_setpoint)) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.previous_measurement = measurement
@@ -172,9 +178,23 @@ class BoltTorquePolicy:
       parent.pid.reset()
     freeze = safety_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
     pid_log.error = float(error)
-    output = parent.torque_from_lateral_accel(
-      parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
-    )
+    if self.generation == 2022:  # wat: Bolt 2022/23 slow-turn damping + exit hold
+      pre_pid_i = parent.pid.i
+      kd, error_rate = bolt_slow_turn.update_damping(self, cs.vEgo, setpoint, measurement, cs.steeringPressed)
+      parent.pid._k_d[1][0] = kd
+    else:
+      error_rate = -rate
+    output_lataccel = parent.pid.update(pid_log.error, error_rate=error_rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze)
+    if self.generation == 2022:
+      held_lataccel = bolt_slow_turn.update_exit_hold(
+        self, cs.vEgo, (future, gravity_adjusted, setpoint), output_lataccel,
+        cs.steeringPressed, parent.pid.neg_limit, parent.pid.pos_limit,
+      )
+      if (parent.pid.i - pre_pid_i) * (held_lataccel - output_lataccel) < 0:
+        i_against_floor = (1.0 - self.exit_hold_blend) * (parent.pid.i - pre_pid_i)
+        parent.pid.i = float(np.clip(pre_pid_i + i_against_floor, parent.pid.neg_limit, parent.pid.pos_limit))
+      output_lataccel = held_lataccel
+    output = parent.torque_from_lateral_accel(output_lataccel, parent.torque_params)
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     if self.generation == 2022:
       output *= shaping.get_bolt_2022_2023_center_output_scale(setpoint, cs.vEgo)

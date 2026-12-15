@@ -234,13 +234,25 @@ class TestCurvePositionFeedback(unittest.TestCase):
     for index, shift in ((1, -1.8), (2, 1.8)):
       source.model.laneLines[index].x = x.tolist()
       source.model.laneLines[index].y = (y + shift).tolist()
-    result = controller.update(replace(source, model_sample_id=1000))
-    assert result.candidate_curvature is not None
+    # wat: the guard no longer re-runs the tracking projection, so it passes the leftover push instead of
+    # cutting it to zero in one tick. The update path drops the position memory and releases the push at the
+    # jerk bound.
     assert source.measured_curvature is not None and source.lateral_delay_s is not None
-    final = controller.guard_applied(source.model, source.base_curvature, result.candidate_curvature,
-                                     source.measured_curvature, source.speed_mps, source.lateral_delay_s)
-    self.assertAlmostEqual(final, source.base_curvature, delta=1e-8)
-    self.assertAlmostEqual(controller._position_trim, 0., delta=1e-5)
+    previous = None
+    for tick in range(120):
+      result = controller.update(replace(source, model_sample_id=1000 + tick // 5))
+      assert result.candidate_curvature is not None
+      final = controller.guard_applied(source.model, source.base_curvature, result.candidate_curvature,
+                                       source.measured_curvature, source.speed_mps, source.lateral_delay_s)
+      self.assertEqual(final, result.candidate_curvature)
+      self.assertAlmostEqual(controller._position_trim, 0., delta=1e-5)
+      applied = (final - source.base_curvature) * source.speed_mps ** 2
+      self.assertLess(applied, 0.)
+      if previous is not None:
+        self.assertGreater(applied, previous)
+        self.assertLessEqual(applied - previous, source.elapsed_seconds + 1e-12)
+      previous = applied
+    self.assertGreater(previous, -.05)
 
   def test_feedback_build_and_reversal_retain_the_acceleration_rate_bound(self):
     controller = LaneCenteringController()
@@ -794,7 +806,8 @@ class TestSingleLineTracking(unittest.TestCase):
       applied = controller.guard_applied(m, base, first.candidate_curvature, base, speed, .1) - base
       self.assertAlmostEqual(applied, first.correction, delta=1e-12)
 
-  def test_guard_rejection_of_clipped_step_preserves_the_rest_of_the_correction(self):
+  def test_guard_passes_clipped_step_and_drops_it_without_a_delay(self):
+    # wat: the guard used to reject this step by its tracking projection; it now passes it unchanged.
     speed = 22.
     for sign in (-1., 1.):
       controller = LaneCenteringController()
@@ -802,16 +815,13 @@ class TestSingleLineTracking(unittest.TestCase):
                            measured_curvature=0., lateral_delay_s=.3)
       controller.update(source)
       controller._correction = sign * .3 / speed ** 2
-      rejected_step = sign * .05 / speed ** 2
+      clipped_step = sign * .05 / speed ** 2
+      self.assertNotEqual(controller._tracking_correction(0., clipped_step, 0., speed, .3), clipped_step)
 
-      applied = controller.guard_applied(source.model, 0., rejected_step, 0., speed, .3)
+      self.assertEqual(controller.guard_applied(source.model, 0., clipped_step, 0., speed, .3), clipped_step)
+      self.assertAlmostEqual(controller._correction * speed ** 2, sign * .3)
 
-      self.assertEqual(applied, 0.)
-      self.assertAlmostEqual(controller._correction * speed ** 2, sign * .25)
-      following = controller.update(source)
-      self.assertLessEqual(abs(following.correction - sign * .25 / speed ** 2) * speed ** 2, .01 + 1e-12)
-
-      self.assertEqual(controller.guard_applied(source.model, 0., rejected_step, 0., speed, None), 0.)
+      self.assertEqual(controller.guard_applied(source.model, 0., clipped_step, 0., speed, None), 0.)
       self.assertEqual(controller._correction, 0.)
 
   def test_nudge_build_and_reversal_respect_lateral_acceleration_rate(self):
@@ -842,8 +852,9 @@ class TestSingleLineTracking(unittest.TestCase):
     assert path is not None
     self.assertEqual(path[0][0], 1.)
     np.testing.assert_allclose(path[1], 0., atol=1e-6)
+    # wat: the tracking projection runs only on the update path now, so check the offset path there.
     with patch('openpilot.starpilot.lateral.lane_centering.limit_tracking', return_value=0.) as guard:
-      self.assertEqual(controller.guard_applied(m, 0., .002, 0., 20., .1), 0.)
+      self.assertEqual(controller._tracking_correction(0., .002, 0., 20., .1), 0.)
     np.testing.assert_allclose(guard.call_args.args[0][1], .21, atol=1e-6)
 
   def test_tracking_guard_has_continuous_small_corrections_near_the_objective(self):
@@ -1311,3 +1322,60 @@ class TestCenteredDamping(unittest.TestCase):
           self.assertGreater(candidate.correction * baseline.correction, 0.)
         else:
           self.assertEqual(candidate, baseline)
+
+
+# wat: the final-command guard keeps the road-edge limit but no longer re-runs the tracking projection.
+class TestGuardWithoutTrackingProjection(unittest.TestCase):
+  @staticmethod
+  def centered(speed=22.):
+    controller = LaneCenteringController()
+    source = observation(model(left=-1.8, right=1.8, path=0.), base_curvature=0., speed_mps=speed,
+                         measured_curvature=0., lateral_delay_s=.3)
+    controller.update(source)
+    assert controller._tracker.path is not None
+    return controller, source
+
+  def test_guard_passes_a_correction_the_tracking_check_would_cut(self):
+    for delay in (0., .3, 1.):
+      for sign in (-1., 1.):
+        with self.subTest(delay=delay, sign=sign):
+          base, delta = sign * .001, sign * .0004
+          controller, source = self.centered()
+          controller._correction = delta
+          self.assertNotEqual(controller._tracking_correction(base, delta, base, 22., delay), delta)
+          self.assertEqual(controller.guard_applied(source.model, base, base + delta, base, 22., delay), base + delta)
+          self.assertEqual(controller._correction, delta)
+
+  def test_guard_still_refuses_inputs_the_projection_refused(self):
+    for delay, speed, measured in ((None, 22., 0.), (1.5, 22., 0.), (-.1, 22., 0.), (.3, 4., 0.), (.3, 22., math.nan)):
+      with self.subTest(delay=delay, speed=speed, measured=measured):
+        controller, source = self.centered()
+        controller._correction = .0004
+        self.assertEqual(controller.guard_applied(source.model, 0., .0004, measured, speed, delay), 0.)
+        self.assertEqual(controller._correction, 0.)
+
+  def test_guard_still_applies_the_road_edge_limit_with_a_body(self):
+    from openpilot.starpilot.lateral.lane_clearance import BodyDimensions, limit_correction
+    body = BodyDimensions(1.88, 4.855)
+    m = single(line=-1.8, edge=3.)
+    for base, delta in ((.006, .001), (.006, -.001)):
+      with self.subTest(base=base, delta=delta):
+        controller = LaneCenteringController(body=body)
+        controller._tracker.path = (np.array(XS), np.full(len(XS), .3))
+        expected = base + limit_correction(m, base, delta, base, 20., .1, body)
+        self.assertEqual(controller.guard_applied(m, base, base + delta, base, 20., .1), expected)
+    self.assertEqual(limit_correction(m, .006, .001, .006, 20., .1, body), 0.)
+
+  def test_update_path_still_runs_the_tracking_check(self):
+    from openpilot.starpilot.lateral import lane_clearance
+    source = TestCurvePositionFeedback.source()
+    controller = LaneCenteringController()
+    with patch('openpilot.starpilot.lateral.lane_centering.limit_tracking', wraps=lane_clearance.limit_tracking) as tracking:
+      result = TestCurvePositionFeedback.run_fresh(controller, source, 50)
+      self.assertTrue(tracking.called)
+      self.assertIn('recovery_budget', tracking.call_args.kwargs)
+      tracking.reset_mock()
+      assert result.candidate_curvature is not None and source.measured_curvature is not None
+      controller.guard_applied(source.model, source.base_curvature, result.candidate_curvature,
+                               source.measured_curvature, source.speed_mps, source.lateral_delay_s)
+      self.assertFalse(tracking.called)

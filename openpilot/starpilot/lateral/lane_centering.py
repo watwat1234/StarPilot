@@ -361,8 +361,10 @@ class LaneCenteringController:
       return candidate
     checked_delay = _finite_number(delay)
     delta = candidate - base
-    # wat: no tracking projection in the guard. The update path already ran it on this correction; re-running it
-    # here cut the applied push on and off on curves. Inputs the projection would refuse still drop the correction.
+    # wat: no tracking projection in the guard. The update path projects the target before smoothing; re-running
+    # it here on the smoothed command cut the applied push on and off on curves. A rejected target (geometry
+    # refusals included) or a fade now releases the push at the smoothing rate. Delay, speed and
+    # non-finite inputs the projection would refuse still drop the correction here.
     tracked = 0. if checked_delay is None else (
       delta if self._tracker.path is None or (0. <= checked_delay <= 1. and speed >= 5. and
                                               all(math.isfinite(v) for v in (base, delta, measured, speed))) else 0.)

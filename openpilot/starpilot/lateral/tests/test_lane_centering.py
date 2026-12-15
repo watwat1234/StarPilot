@@ -1347,12 +1347,14 @@ class TestGuardWithoutTrackingProjection(unittest.TestCase):
           self.assertEqual(controller._correction, delta)
 
   def test_guard_still_refuses_inputs_the_projection_refused(self):
-    for delay, speed, measured in ((None, 22., 0.), (1.5, 22., 0.), (-.1, 22., 0.), (.3, 4., 0.), (.3, 22., math.nan)):
+    # A refused delay scales the correction to zero; other refusals remove the refused step from it.
+    for delay, speed, measured, kept in ((None, 22., 0., 0.), (1.5, 22., 0., 0.), (-.1, 22., 0., 0.),
+                                         (.3, 4., 0., .0004), (.3, 22., math.nan, .0004)):
       with self.subTest(delay=delay, speed=speed, measured=measured):
         controller, source = self.centered()
-        controller._correction = .0004
+        controller._correction = .0008
         self.assertEqual(controller.guard_applied(source.model, 0., .0004, measured, speed, delay), 0.)
-        self.assertEqual(controller._correction, 0.)
+        self.assertAlmostEqual(controller._correction, kept, delta=1e-15)
 
   def test_guard_still_applies_the_road_edge_limit_with_a_body(self):
     from openpilot.starpilot.lateral.lane_clearance import BodyDimensions, limit_correction

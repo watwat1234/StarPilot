@@ -190,9 +190,8 @@ class BoltTorquePolicy:
         self, cs.vEgo, (future, gravity_adjusted, setpoint), output_lataccel,
         cs.steeringPressed, parent.pid.neg_limit, parent.pid.pos_limit,
       )
-      if (parent.pid.i - pre_pid_i) * (held_lataccel - output_lataccel) < 0:
-        i_against_floor = (1.0 - self.exit_hold_blend) * (parent.pid.i - pre_pid_i)
-        parent.pid.i = float(np.clip(pre_pid_i + i_against_floor, parent.pid.neg_limit, parent.pid.pos_limit))
+      if held_lataccel != output_lataccel and (parent.pid.i - pre_pid_i) * held_lataccel < 0:
+        parent.pid.i = float(np.clip(pre_pid_i, parent.pid.neg_limit, parent.pid.pos_limit))
       output_lataccel = held_lataccel
     output = parent.torque_from_lateral_accel(output_lataccel, parent.torque_params)
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)

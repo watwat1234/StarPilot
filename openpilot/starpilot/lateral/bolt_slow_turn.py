@@ -28,11 +28,9 @@ BOLT_TURN_DAMPING_MAX_ERROR_RATE = 3.0  # m/s^3
 BOLT_TURN_DAMPING_RATE_FRAMES = 5  # 20 Hz model steps every 5 control frames
 BOLT_TURN_DAMPING_RATE_RC = 1 / (2 * np.pi * 2.0)  # s, passes ~0.5 Hz swing
 
-# Turn Exit Hold (low-speed floor on output_lataccel with unified fade-edge blend).
-BOLT_TURN_EXIT_HOLD_ENGAGE_RAMP_TIME = 1.0  # s, fade in on engage
-BOLT_TURN_EXIT_HOLD_RELEASE_RAMP_TIME = 0.25  # s, fade in after steeringPressed release
-BOLT_TURN_EXIT_HOLD_TURN_BP = [0.3, 0.8]  # m/s^2 of smallest aligned target
-BOLT_TURN_EXIT_HOLD_TURN_V = [0.0, 1.0]
+# Turn Exit Hold (low-speed floor on output_lataccel, matching 6.x 79ce4cde9d).
+BOLT_TURN_EXIT_HOLD_SHARE_RAMP_TIME = 1.0  # s, from 0 to 100% on engage / setting change
+BOLT_TURN_EXIT_HOLD_RELEASE_RAMP_TIME = 0.25  # s, back to full after the driver lets go
 
 
 def init_state(policy):
@@ -43,9 +41,8 @@ def init_state(policy):
   policy.turn_damping_setpoint_rate_filter = FirstOrderFilter(0.0, BOLT_TURN_DAMPING_RATE_RC, policy.dt)
   policy.turn_damping_measurement_rate_filter = FirstOrderFilter(0.0, BOLT_TURN_DAMPING_RATE_RC, policy.dt)
   policy.turn_damping_kd = 0.0
-  policy.exit_hold_engage_weight = 0.0
+  policy.exit_hold_share = 0.0
   policy.exit_hold_release_weight = 0.0
-  policy.exit_hold_blend = 0.0
 
 
 def reset_state(policy):
@@ -55,9 +52,8 @@ def reset_state(policy):
   policy.turn_damping_measurement_hist.clear()
   policy.turn_damping_setpoint_rate_filter.x = 0.0
   policy.turn_damping_measurement_rate_filter.x = 0.0
-  policy.exit_hold_engage_weight = 0.0
+  policy.exit_hold_share = 0.0
   policy.exit_hold_release_weight = 0.0
-  policy.exit_hold_blend = 0.0
   policy.parent.pid._k_d[1][0] = 0.0
 
 
@@ -98,35 +94,33 @@ def update_damping(policy, v_ego, setpoint, measurement, steering_pressed, perce
 
 def update_exit_hold(policy, v_ego, targets, output_lataccel, steering_pressed, neg_limit, pos_limit,
                      hold_percent=BOLT_TURN_EXIT_HOLD_PERCENT):
-  """Blend output_lataccel toward the low-speed turn-exit floor when all targets align.
+  """Return output_lataccel raised to the floor when it asks for less turn than the floor.
 
-  All fade factors (engage ramp, steeringPressed release ramp, 20-30 mph speed fade,
-  and 0.3-0.8 m/s^2 turn-size gate on the smallest target) multiply into a single
-  blend weight so no fade edge can pin output near zero and slam back in.
+  Matches 6.x 79ce4cde9d (BoltTurnExitHold) bit-for-bit: targets are (plan, roll-adjusted
+  plan, setpoint); the floor follows the smallest target when all three share a sign,
+  faded by engage/share ramp, steeringPressed release ramp, and 20-30 mph speed weight.
   """
   dt = policy.dt
-  engage_step = dt / BOLT_TURN_EXIT_HOLD_ENGAGE_RAMP_TIME
+  share_step = dt / BOLT_TURN_EXIT_HOLD_SHARE_RAMP_TIME
   release_step = dt / BOLT_TURN_EXIT_HOLD_RELEASE_RAMP_TIME
 
-  policy.exit_hold_engage_weight = float(min(policy.exit_hold_engage_weight + engage_step, 1.0))
-  policy.exit_hold_blend = 0.0
+  target_share = float(np.clip(hold_percent, 0, 100)) / 100.0
+  policy.exit_hold_share = float(rate_limit(target_share, policy.exit_hold_share, -share_step, share_step))
   if steering_pressed:
     policy.exit_hold_release_weight = 0.0
     return float(output_lataccel)
   policy.exit_hold_release_weight = float(min(policy.exit_hold_release_weight + release_step, 1.0))
 
   direction = float(np.sign(targets[0]))
-  if direction == 0.0 or any(np.sign(target) != direction for target in targets):
-    return float(output_lataccel)
-
-  min_target = min(abs(float(target)) for target in targets)
-  share = float(np.clip(hold_percent, 0, 100)) / 100.0
-  full_floor = float(np.clip(share * direction * min_target, neg_limit, pos_limit))
-  if full_floor == 0.0 or (output_lataccel - full_floor) * direction >= 0.0:
+  if direction == 0.0 or any(float(np.sign(target)) != direction for target in targets):
     return float(output_lataccel)
 
   speed_weight = float(np.interp(v_ego, BOLT_TURN_DAMPING_SPEED_BP, BOLT_TURN_DAMPING_SPEED_V))
-  turn_weight = float(np.interp(min_target, BOLT_TURN_EXIT_HOLD_TURN_BP, BOLT_TURN_EXIT_HOLD_TURN_V))
-  blend = float(policy.exit_hold_engage_weight * policy.exit_hold_release_weight * speed_weight * turn_weight)
-  policy.exit_hold_blend = blend
-  return float(output_lataccel + blend * (full_floor - output_lataccel))
+  planned = direction * min(abs(float(target)) for target in targets)
+  floor = float(np.clip(policy.exit_hold_share * speed_weight * policy.exit_hold_release_weight * planned,
+                        neg_limit, pos_limit))
+  if floor > 0.0:
+    return float(max(output_lataccel, floor))
+  if floor < 0.0:
+    return float(min(output_lataccel, floor))
+  return float(output_lataccel)

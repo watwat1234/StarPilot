@@ -65,6 +65,20 @@ class LongitudinalPlanValidityTest(unittest.TestCase):
         assert published.companion is not None
         self.assertEqual(published.companion.starpilotLongitudinalPlan.sourcePlanMonoTime, plan.logMonoTime)
 
+  def test_companion_publishes_the_follow_values(self):
+    # The Ioniq 6 cluster HUD gap reads these from starpilotLongitudinalPlan.
+    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    planner = LongitudinalPlanner(cp)
+    sources, published = Sources(), Capture()
+    planner.publish(sources, published)
+    assert published.companion is not None
+    hold = published.companion.starpilotLongitudinalPlan
+    self.assertEqual((hold.followSeconds, hold.desiredFollowDistance), (0.0, 0.0))
+    planner.follow_seconds, planner.desired_follow_distance = 1.5, 31
+    planner.publish(sources, published)
+    hold = published.companion.starpilotLongitudinalPlan
+    self.assertEqual((hold.followSeconds, hold.desiredFollowDistance), (1.5, 31.0))
+
   def test_optional_vision_frequency_and_dashboard_absence_do_not_invalidate_native_plan(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
     planner = LongitudinalPlanner(cp)

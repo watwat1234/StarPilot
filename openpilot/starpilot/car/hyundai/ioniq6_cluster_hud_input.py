@@ -41,6 +41,7 @@ class Ioniq6ClusterHudInputs:
         self.lane_widths = None
       elif self.sm.updated['modelV2']:
         self.lane_widths = model_widths(self.sm['modelV2'])
-    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
+      # Malformed messages or a transport error after startup: the HUD falls back to its plain values.
       return NO_INPUTS
     return HudInputs(t_follow, follow_distance, lead_camera_prob, self.lane_widths, LANE_CHANGE_SPEED_MIN)

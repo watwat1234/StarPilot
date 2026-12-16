@@ -746,11 +746,12 @@ REVERSE = structs.CarState.GearShifter.reverse
 
 def _run_controller(frames, *, cp=None, left=False, right=False, left_blinker=False, right_blinker=False,
                     lead_visible=True, enabled=True, override=False, v_ego=25.0, gear=DRIVE, points=None,
-                    inputs=None, distance_bars=3, left_lamp=None, right_lamp=None):
+                    inputs=None, distance_bars=3, left_lamp=None, right_lamp=None, schedule=None):
   # The exact Ioniq 6 long profile; corner and blinker frames are fed every 10 ms so the BSM sources stay fresh.
-  # The car's blinker lamps follow CC's blinkers unless given.
-  left_lamp = left_blinker if left_lamp is None else left_lamp
-  right_lamp = right_blinker if right_lamp is None else right_lamp
+  # The car's blinker lamps follow CC's blinkers unless given. schedule(i) returns per-frame overrides of left, right,
+  # left_blinker, right_blinker, left_lamp and right_lamp.
+  base = dict(left=left, right=right, left_blinker=left_blinker, right_blinker=right_blinker, left_lamp=left_lamp,
+              right_lamp=right_lamp)
   cp = cp or long_params()
   ci = CarInterface(cp)
   controller = CarController(DBC[cp.carFingerprint], cp)
@@ -759,13 +760,16 @@ def _run_controller(frames, *, cp=None, left=False, right=False, left_blinker=Fa
   packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
   control = structs.CarControl()
   control.enabled = control.longActive = enabled
-  control.leftBlinker, control.rightBlinker = left_blinker, right_blinker
   control.cruiseControl.override = override
   control.hudControl.leadVisible = lead_visible
   control.hudControl.leadDistanceBars = distance_bars
-  side = (0x10 if left else 0) | (0x08 if right else 0)
   out = []
   for i in range(frames):
+    s = {**base, **(schedule(i) if schedule is not None else {})}
+    left_lamp = s["left_blinker"] if s["left_lamp"] is None else s["left_lamp"]
+    right_lamp = s["right_blinker"] if s["right_lamp"] is None else s["right_lamp"]
+    control.leftBlinker, control.rightBlinker = s["left_blinker"], s["right_blinker"]
+    side = (0x10 if s["left"] else 0) | (0x08 if s["right"] else 0)
     t = 10_000_000_000 + i * 10_000_000
     ci.update([(t, [packer.make_can_msg("BLINDSPOTS_FRONT_CORNER_2", 1, {"SIDE_DETECT_STATE": side}),
                     packer.make_can_msg("BLINKERS", 1, {"LEFT_LAMP": int(left_lamp),
@@ -890,6 +894,27 @@ class TestControllerWiring:
     sounds = [bool(m.dat[4] & 0x04) for m in _frames(out, 0x1BA)]
     assert sounds[:36] == [True] * 36
     assert not any(sounds[36:])
+
+  @staticmethod
+  def _left_bsm(out):
+    # (BCW_LtIndSta level, BCW_LtSndWrngSta) of each 0x1BA frame
+    return [((m.dat[3] >> 6) & 3, bool(m.dat[4] & 0x04)) for m in _frames(out, 0x1BA)]
+
+  @pytest.mark.parametrize("change", [{"left": False}, {"left_lamp": False}], ids=["corner_clears", "lamp_goes_dark"])
+  def test_chime_stops_when_the_side_drops_mid_signal(self, change):
+    # Panda safety allows the sound field only at level 2, so a drop inside the 1.8 s chime must silence it.
+    out = _run_controller(300, left=True, left_blinker=True, schedule=lambda i: change if i >= 50 else {})
+    states = self._left_bsm(out)
+    first = next(k for k, (_, sound) in enumerate(states) if sound)
+    assert any(level != 2 for level, _ in states[first:first + 36])  # the drop lands inside the chime
+    assert all(level == 2 for level, sound in states if sound)
+
+  def test_chime_rearms_after_the_blinker_goes_off(self):
+    out = _run_controller(550, left=True, schedule=lambda i: {"left_blinker": not 250 <= i < 300})
+    sounds = [sound for _, sound in self._left_bsm(out)]
+    starts = [k for k, sound in enumerate(sounds) if sound and (k == 0 or not sounds[k - 1])]
+    assert len(starts) == 2
+    assert sounds.count(True) == 72
 
   def test_other_cars_never_call_the_hud(self, monkeypatch):
     import opendbc.car.hyundai.ioniq6_cluster_hud as hud_module

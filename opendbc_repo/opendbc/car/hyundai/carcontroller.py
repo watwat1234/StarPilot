@@ -827,7 +827,10 @@ class CarController(CarControllerBase):
             right = 0 if status.right == 0 else (2 if CC.rightBlinker and status.right == 2 else 1)
             left_warning = update_blindspot_warning(self.ioniq6_left_warning, left == 2, CC.leftBlinker)
             right_warning = update_blindspot_warning(self.ioniq6_right_warning, right == 2, CC.rightBlinker)
-            rear = stock_rear_body(left, right, drive_gear, left_warning.sound_active, right_warning.sound_active)
+            # The chime sounds only while that side is escalated (panda safety allows the sound field only at level 2), so
+            # it stops early if the corner clears or the lamp hold ends mid-signal.
+            rear = stock_rear_body(left, right, drive_gear, left_warning.sound_active and left == 2,
+                                   right_warning.sound_active and right == 2)
             can_sends.extend(hyundaicanfd.create_ioniq6_blindspot_status(self.ioniq6_bsm_counter, BlindspotStatus(left, right),
                                                                          bus=self.CAN.ECAN, rear=rear))
             self.ioniq6_bsm_counter = (self.ioniq6_bsm_counter + 1) & 0xff

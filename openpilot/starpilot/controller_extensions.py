@@ -201,6 +201,14 @@ def configure_controller(CI, params):
       controller.ioniq6_lead_inputs = None
       cloudlog.exception('Optional Ioniq 6 lead input transport unavailable')
 
+  if controller is not None and getattr(controller, 'ioniq6_lead_filter', None) is not None:
+    from openpilot.starpilot.car.hyundai.ioniq6_cluster_hud_input import Ioniq6ClusterHudInputs
+    try:
+      controller.ioniq6_hud_inputs = Ioniq6ClusterHudInputs()
+    except OSError:
+      controller.ioniq6_hud_inputs = None
+      cloudlog.exception('Optional Ioniq 6 cluster HUD input transport unavailable')
+
   if controller is not None and getattr(controller, 'torque_ev_scc_enabled', False):
     from openpilot.starpilot.longitudinal.canfd_lead import CANFDLeadInputs
     try:

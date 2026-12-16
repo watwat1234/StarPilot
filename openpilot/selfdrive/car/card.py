@@ -1337,6 +1337,8 @@ class Car:
 
   def radar_update(self, can_list):
     RD = self.RI.update(can_list)
+    if RD is not None and self.CP.brand == 'hyundai':
+      self.CI.CS.adjacent_radar_points = RD.points  # Ioniq 6 cluster HUD adjacent cars
     return RD
 
   def radar_publish(self, RD):

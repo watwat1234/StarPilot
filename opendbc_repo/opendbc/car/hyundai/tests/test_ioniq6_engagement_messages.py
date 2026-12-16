@@ -13,6 +13,9 @@ class TestIoniq6EngagementMessages(unittest.TestCase):
   def test_engagement_and_axis_pause_keep_dom_scc_state_without_demand(self):
     for alternate in (False, True):
       cp, cs, controller = controller_fixture(alternate)
+      # The 7.0 lead transport under the cluster HUD layer (lead filter, status fields); test_ioniq6_cluster_hud
+      # covers that layer.
+      controller.ioniq6_lead_filter = None
       parser = CANParser(DBC[cp.carFingerprint][Bus.pt], [('SCC_CONTROL', 0)], 1)
       control = structs.CarControl()
       control.latActive = True
@@ -44,6 +47,7 @@ class TestIoniq6EngagementMessages(unittest.TestCase):
     from openpilot.starpilot.longitudinal.canfd_lead import CANFDLeadInputs
     from openpilot.starpilot.longitudinal.radar_lead_context import LeadContext, PrimaryLead
     cp, cs, controller = controller_fixture()
+    controller.ioniq6_lead_filter = None  # the transport under the cluster HUD layer, as above
     now = 2_000_000_000
     context = LeadContext(1, now, now, 0, 0, PrimaryLead(now, now, True, 37.5, -1.3))
     with patch('openpilot.starpilot.longitudinal.canfd_lead.RadarLeadContext',

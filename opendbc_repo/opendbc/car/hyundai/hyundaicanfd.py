@@ -251,7 +251,7 @@ def create_lfahda_cluster(packer, CAN, enabled, *, lfa_icon=None, stock_cluster=
 
 def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
                        *, direct_accel=False, main_mode_acc=1, jerk_upper=3.0, jerk_lower=None, raw_accel=None,
-                       lead_distance=None, lead_rel_speed=None, lead_visible=None):
+                       lead_distance=None, lead_rel_speed=None, lead_visible=None, extra_values=None):
   jerk = 5
   jn = jerk / 50
   if not enabled or gas_override:
@@ -290,6 +290,8 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
 
   if lead_distance is not None or lead_rel_speed is not None or lead_visible is not None:
     values["ACC_ObjRelSpd"] = object_relative
+  if extra_values:
+    values.update(extra_values)  # Ioniq 6 cluster HUD status fields (ioniq6_cluster_hud.scc_status_values)
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 
 
@@ -341,12 +343,14 @@ def create_gv60_radar_heartbeat(counter: int, brake_pressed: bool, gas_pressed: 
   return CanData(0x100, bytes(data), 0)
 
 
-def create_ioniq6_blindspot_status(counter: int, status: BlindspotStatus, *, bus: int = 1) -> list[CanData]:
-  """Paired HDA-II dashboard status from the frozen Ioniq 6 indicator layout."""
+def create_ioniq6_blindspot_status(counter: int, status: BlindspotStatus, *, bus: int = 1,
+                                   rear: bytes | None = None) -> list[CanData]:
+  """Paired HDA-II dashboard status from the frozen Ioniq 6 indicator layout. rear replaces the 0x1BA body
+  (ioniq6_bsm.stock_rear_body under openpilot long)."""
   if type(bus) is not int or bus not in (1, 5):
     raise ValueError("reviewed Ioniq 6 E-CAN bus required")
   frames = []
-  for address, body in ((0x1BA, rear_body(status)), (0x1E5, FRONT_NEUTRAL_BODY)):
+  for address, body in ((0x1BA, rear if rear is not None else rear_body(status)), (0x1E5, FRONT_NEUTRAL_BODY)):
     data = bytearray(body)
     data[2] = counter & 0xff
     data[:2] = hkg_can_fd_checksum(address, None, data).to_bytes(2, 'little')
@@ -487,7 +491,9 @@ def create_fca_warning_light(packer, CAN, frame):
   return ret
 
 
-def create_adrv_messages(packer, CAN, frame, *, template=None, drive_gear=False, speed=None):
+def create_adrv_messages(packer, CAN, frame, *, template=None, drive_gear=False, speed=None, adrv_0x1ea_extra=None,
+                         adrv_0x1ea_patch=None):
+  # adrv_0x1ea_extra (values) and adrv_0x1ea_patch (packed frame -> frame) carry the Ioniq 6 cluster HUD.
   # messages needed to car happy after disabling
   # the ADAS Driving ECU to do longitudinal control
 
@@ -515,7 +521,10 @@ def create_adrv_messages(packer, CAN, frame, *, template=None, drive_gear=False,
       'SET_ME_TMP_F': 0xf,
       'SET_ME_TMP_F_2': 0xf,
     }
-    ret.append(packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values))
+    if adrv_0x1ea_extra:
+      values.update(adrv_0x1ea_extra)
+    msg = packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values)
+    ret.append(adrv_0x1ea_patch(msg) if adrv_0x1ea_patch is not None else msg)
 
     values = {
       'SET_ME_E1': 0xe1,

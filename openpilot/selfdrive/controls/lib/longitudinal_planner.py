@@ -48,7 +48,8 @@ from openpilot.starpilot.longitudinal.lead_behavior import adjust as adjust_lead
 from openpilot.starpilot.longitudinal.hkg_vision_stop import owner_for as vision_stop_owner
 from openpilot.starpilot.car.ford.stopped_lead import owner_for as ford_stop_owner
 from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop_owner
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE, get_safe_obstacle_distance, \
+                                                                          get_stopped_equivalence_factor
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
@@ -177,6 +178,8 @@ class LongitudinalPlanner:
     self.manual_cruise_step_until_ns = 0
     self.output_a_target = init_a
     self.extra_boost_mps2 = 0.
+    self.follow_seconds = 0.
+    self.desired_follow_distance = 0
     self.output_should_stop = False
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
@@ -347,6 +350,12 @@ class LongitudinalPlanner:
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
                     extra_stopped_gap_m=(selected_profiles.extra_stopped_gap_m if profile_eligible and selected_profiles is not None else 0.0),
                     stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
+    # Published for the Ioniq 6 cluster HUD gap (6.x starpilot_following: the gap is set only while tracking a lead).
+    self.follow_seconds = float(self.mpc.params[0, 4])
+    lead_one = sm['radarState'].leadOne
+    self.desired_follow_distance = (int(get_safe_obstacle_distance(v_ego, self.follow_seconds) -
+                                        get_stopped_equivalence_factor(lead_one.vLead))
+                                    if sm['carControl'].longActive and lead_one.present else 0)
 
     # MPC has selected the actual follow time for this model cycle. Its solve
     # does not use the Curve cruise cap, so a provider may now evaluate the
@@ -778,5 +787,7 @@ class LongitudinalPlanner:
     pm.send('longitudinalPlan', plan_send)
     hold.departureAlertKind, hold.departureAlertMonoTime = self.departure_notifications.sample(sm, self.CP, self)
     hold.extraBoostMps2 = float(self.extra_boost_mps2)
+    hold.followSeconds = float(self.follow_seconds)
+    hold.desiredFollowDistance = float(self.desired_follow_distance)
     pm.send('starpilotLongitudinalPlan', companion)
 

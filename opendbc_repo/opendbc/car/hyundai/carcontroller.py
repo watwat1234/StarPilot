@@ -1,3 +1,4 @@
+from functools import partial
 from opendbc.car.hyundai.ioniq5pe_long_profile import qualified as pe_long_qualified
 from opendbc.car.hyundai.ioniq5pe_longitudinal import PELongitudinalPolicy
 from opendbc.car.hyundai import ioniq5pe_long_sender
@@ -9,6 +10,7 @@ from opendbc.car.hyundai.ev9_longitudinal import (
   qualified as ev9_long_qualified,
   update_blindspot_warning,
   BlindspotWarningOutput,
+  BlindspotWarningState,
 )
 from opendbc.car.hyundai import ev9_long_sender
 from opendbc.car.hyundai.ev9_long_aol import qualified as ev9_long_aol_qualified
@@ -25,7 +27,8 @@ from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.ray_pedal import create_ray_pedal_command, ray_pedal_gas, ray_pedal_enabled
 from opendbc.car.hyundai.ioniq6_longitudinal import Ioniq6LongitudinalPolicy
-from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus
+from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus, stock_rear_body
+from opendbc.car.hyundai import ioniq6_cluster_hud as cluster_hud
 from opendbc.car.hyundai.canfd_dash_icons import CanFDDashIcons
 from opendbc.car.hyundai.canfd_lfa_status import preserves_stock_lfa
 from opendbc.car.hyundai.classic_scc_aol import qualified as qualified_classic_stock_aol
@@ -185,6 +188,12 @@ class CarController(CarControllerBase):
     self.i30_hud_owned = False
     self.ioniq6_bsm_counter = 0
     self.ioniq6_bsm_last_can_ns = 0
+    # Ioniq 6 cluster HUD, always on under openpilot long (ioniq6_cluster_hud). starpilot attaches ioniq6_hud_inputs.
+    self.ioniq6_lead_filter = cluster_hud.LeadDisplayFilter() if ioniq6_status else None
+    self.ioniq6_adjacent_cars = cluster_hud.AdjacentCarTracker() if ioniq6_status else None
+    self.ioniq6_left_warning = BlindspotWarningState()
+    self.ioniq6_right_warning = BlindspotWarningState()
+    self.ioniq6_hud_inputs = None
     self._ray_pedal = ray_pedal_enabled(CP)
     self._ray_pedal_gas_last = 0.0
     self._ray_pedal_packer = CANPacker("hyundai_kia_ray_pedal") if self._ray_pedal else None
@@ -769,6 +778,9 @@ class CarController(CarControllerBase):
       can_sends.extend(hyundaicanfd.create_spas_messages(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
 
     if self.CP.openpilotLongitudinalControl:
+      drive_gear = CS.out.gearShifter == structs.CarState.GearShifter.drive
+      hud_inputs = (self.ioniq6_hud_inputs.update() if self.ioniq6_lead_filter is not None and
+                    self.ioniq6_hud_inputs is not None else cluster_hud.NO_INPUTS)
       if ev9_long:
         left_escalated = CS.left_blindspot_from_radar and CC.leftBlinker and not CC.rightBlinker
         right_escalated = CS.right_blindspot_from_radar and CC.rightBlinker and not CC.leftBlinker
@@ -785,10 +797,21 @@ class CarController(CarControllerBase):
           left_sound_active=left_warning.sound_active, right_sound_active=right_warning.sound_active))
         can_sends.append(long_sender.create_radar_heartbeat(self.frame, CS.out.brakePressed, CS.out.gasPressed))
       elif lka_steering:
+        adrv_extra = adrv_patch = None
+        if self.ioniq6_adjacent_cars is not None:
+          adrv_extra = cluster_hud.adrv_0x1ea_values(CC.enabled)
+          if self.frame % 5 == 0:
+            sources = getattr(CS, "ioniq6_bsm_sources", None)
+            bsm = sources.status(getattr(CS, "ioniq6_bsm_now_ns", 0)) if sources is not None else None
+            no_lane = cluster_hud.no_lane_sides(hud_inputs.lane_widths, CS.out.vEgo, hud_inputs.min_lane_change_speed)
+            cars = self.ioniq6_adjacent_cars.update(drive_gear, getattr(CS, "adjacent_radar_points", None), CS.out.vEgo,
+                                                    bsm is not None and bsm.left > 0, bsm is not None and bsm.right > 0,
+                                                    no_lane)
+            adrv_patch = partial(cluster_hud.patch_adrv_0x1ea, active=drive_gear, cars=cars)
         can_sends.extend(hyundaicanfd.create_adrv_messages(
-          self.packer, self.CAN, self.frame, template=self.adrv_template,
-          drive_gear=CS.out.gearShifter == structs.CarState.GearShifter.drive,
-          speed=CS.out.vEgoRaw if self.CP.carFingerprint == CAR.GENESIS_GV70_ELECTRIFIED_1ST_GEN else None))
+          self.packer, self.CAN, self.frame, template=self.adrv_template, drive_gear=drive_gear,
+          speed=CS.out.vEgoRaw if self.CP.carFingerprint == CAR.GENESIS_GV70_ELECTRIFIED_1ST_GEN else None,
+          adrv_0x1ea_extra=adrv_extra, adrv_0x1ea_patch=adrv_patch))
         if self.gv60_longitudinal and self.frame % 4 == 0:
           can_sends.append(hyundaicanfd.create_gv60_radar_heartbeat(self.frame // 4, CS.out.brakePressed, CS.out.gasPressed))
         if self.ioniq6_longitudinal is not None and self.frame % 4 == 0:
@@ -798,12 +821,15 @@ class CarController(CarControllerBase):
           can_now_ns = getattr(CS, "ioniq6_bsm_now_ns", 0)
           status = (sources.status(can_now_ns) if sources is not None and can_now_ns > self.ioniq6_bsm_last_can_ns else None)
           if status is not None:
-            left_queued = CC.leftBlinker and not CC.rightBlinker
-            right_queued = CC.rightBlinker and not CC.leftBlinker
-            if (CS.out.vEgoRaw < 5 * CV.MPH_TO_MS or
-                status.left == 2 and not left_queued or status.right == 2 and not right_queued):
-              status = BlindspotStatus(0, 0)
-            can_sends.extend(hyundaicanfd.create_ioniq6_blindspot_status(self.ioniq6_bsm_counter, status, bus=self.CAN.ECAN))
+            # 6.x rule: a side shows while occupied and escalates with that side's blinker; the escalation chimes once.
+            # Escalation also needs the car's lamp (status 2, held 500 ms), which panda safety checks.
+            left = 0 if status.left == 0 else (2 if CC.leftBlinker and status.left == 2 else 1)
+            right = 0 if status.right == 0 else (2 if CC.rightBlinker and status.right == 2 else 1)
+            left_warning = update_blindspot_warning(self.ioniq6_left_warning, left == 2, CC.leftBlinker)
+            right_warning = update_blindspot_warning(self.ioniq6_right_warning, right == 2, CC.rightBlinker)
+            rear = stock_rear_body(left, right, drive_gear, left_warning.sound_active, right_warning.sound_active)
+            can_sends.extend(hyundaicanfd.create_ioniq6_blindspot_status(self.ioniq6_bsm_counter, BlindspotStatus(left, right),
+                                                                         bus=self.CAN.ECAN, rear=rear))
             self.ioniq6_bsm_counter = (self.ioniq6_bsm_counter + 1) & 0xff
             self.ioniq6_bsm_last_can_ns = can_now_ns
       elif not ccnc_non_lka:
@@ -835,9 +861,22 @@ class CarController(CarControllerBase):
                   if self.ioniq6_lead_inputs is not None else
                   select_lead(None, None, hud_visible=hud_control.leadVisible, observed_ns=now_nanos, epoch_floor_ns=0))
           acc_enabled = CC.enabled
+          lead_visible, lead_distance, lead_rel_speed = lead.visible, lead.distance, lead.relative_speed
+          if self.ioniq6_lead_filter is not None:
+            lead_visible = lead_visible and cluster_hud.lead_display_allowed(drive_gear, CS.out.vEgo,
+                                                                             hud_inputs.lead_camera_prob)
+            if not drive_gear:
+              self.ioniq6_lead_filter.reset()
+            range_known = (lead_distance, lead_rel_speed) != cluster_hud.RANGE_UNKNOWN_LEAD
+            lead_visible, lead_distance, lead_rel_speed = self.ioniq6_lead_filter.update(
+              lead_visible, lead_distance, lead_rel_speed, range_known)
           acc_options = {"direct_accel": True, "main_mode_acc": int(CS.out.cruiseState.available),
                          "jerk_upper": self.ioniq6_accel_request.jerk_upper, "jerk_lower": self.ioniq6_accel_request.jerk_lower,
-                         "lead_visible": lead.visible, "lead_distance": lead.distance, "lead_rel_speed": lead.relative_speed}
+                         "lead_visible": lead_visible, "lead_distance": lead_distance, "lead_rel_speed": lead_rel_speed}
+          if self.ioniq6_lead_filter is not None:
+            acc_options["extra_values"] = cluster_hud.scc_status_values(
+              CC.enabled, lead_visible, CS.out.vEgo, CC.cruiseControl.override, distance_bars=hud_control.leadDistanceBars,
+              t_follow=hud_inputs.t_follow, follow_distance=hud_inputs.follow_distance)
         if self.gv70_lead_enabled:
           lead = self.gv70_lead_inputs.update(CS.gv70_camera_lead, hud_control.leadVisible, now_nanos) \
             if self.gv70_lead_inputs is not None else ABSENT

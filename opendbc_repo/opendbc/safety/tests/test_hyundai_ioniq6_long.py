@@ -1,11 +1,13 @@
 import unittest
+from functools import partial
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.hyundaicanfd import (CanBus, create_adrv_messages, create_ioniq6_radar_heartbeat,
                                               create_ioniq6_blindspot_status, create_steering_messages, create_lfahda_cluster, hkg_can_fd_checksum)
-from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus
+from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus, stock_rear_body
+from opendbc.car.hyundai import ioniq6_cluster_hud as cluster_hud
 from opendbc.car.hyundai.canfd_dash_icons import CanFDDashIcons
 from opendbc.car.hyundai.ioniq6_handoff import build_ioniq6_hda2_long_candidate
 from opendbc.car.hyundai.interface import CarInterface
@@ -518,8 +520,12 @@ class TestHyundaiIoniq6Long(unittest.TestCase):
               control.leftBlinker = queued
               _, sent = controller.update(control.as_reader(), ci.CS, 1_000_000_000)
               pair = [frame for frame in sent if frame[0] in (0x1BA, 0x1E5)]
-              expected = BlindspotStatus(0, 0) if not queued or sum(raw_speeds) < 1030 else BlindspotStatus(2, 1)
-              self.assertEqual(pair, create_ioniq6_blindspot_status(0, expected))
+              # 6.x rule (ioniq6_cluster_hud): no speed blanking; the left lamp plus the queued blinker escalates the left
+              # side, and the first escalation sounds.
+              left = 2 if queued else 1
+              drive = ci.CS.out.gearShifter == structs.CarState.GearShifter.drive
+              rear = stock_rear_body(left, 1, drive, left_sound=queued)
+              self.assertEqual(pair, create_ioniq6_blindspot_status(0, BlindspotStatus(left, 1), rear=rear))
               for frame in pair:
                 self.assertTrue(self.safety.safety_tx_hook(self.packet(frame)), (topology, aol, hex(frame[0])))
 
@@ -872,9 +878,103 @@ class TestHyundaiIoniq6Long(unittest.TestCase):
         self.mode(RAW_LONG["lkas"])
         self.assertTrue(self.safety.safety_tx_hook(self.packet(frame)))
         altered = bytearray(frame[1])
-        altered[7] ^= 0x01
+        # 0x1EA byte 7 bit 0 is an adjacent-car slot bit (ioniq6_cluster_hud); flip a pinned bit there instead.
+        altered[15 if frame[0] == 0x1EA else 7] ^= 0x01
         altered[:2] = hkg_can_fd_checksum(frame[0], None, altered).to_bytes(2, "little")
         self.assertFalse(self.safety.safety_tx_hook(self.packet((frame[0], bytes(altered), frame[2]))))
+
+  def test_cluster_hud_0x1ea_frees_only_the_hud_bits(self):
+    if self.release:
+      self.skipTest("RELEASE denies the Ioniq 6 LONG profile")
+    _, cp = params("lkas")
+    packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
+    # Free bits from the HUD's own slot table: the active bit (byte 4 bit 0), each slot's distance and companions.
+    free = 1 << 32
+    for start, width, companions in cluster_hud.ADRV_0X1EA_SLOTS.values():
+      free |= ((1 << width) - 1) << start
+      for byte, bits in companions:
+        free |= bits << (8 * byte)
+
+    def hud_frame(enabled, active, cars):
+      frames = create_adrv_messages(packer, CanBus(cp), 0, adrv_0x1ea_extra=cluster_hud.adrv_0x1ea_values(enabled),
+                                    adrv_0x1ea_patch=partial(cluster_hud.patch_adrv_0x1ea, active=active, cars=cars))
+      return next(frame for frame in frames if frame[0] == 0x1EA)
+
+    def resign(frame, dat):
+      dat[:2] = hkg_can_fd_checksum(frame[0], None, dat).to_bytes(2, "little")
+      return (frame[0], bytes(dat), frame[2])
+
+    slots = list(cluster_hud.ADRV_0X1EA_SLOTS)
+    for enabled in (False, True):
+      for active in (False, True):
+        for distance in (0.1, 12.3, 79.5, 500.0):
+          for count in range(len(slots) + 1):
+            with self.subTest(enabled=enabled, active=active, distance=distance, cars=count):
+              self.mode(RAW_LONG["lkas"])
+              self.assertTrue(self.safety.safety_tx_hook(self.packet(
+                hud_frame(enabled, active, {slot: distance for slot in slots[:count]}))))
+
+    base = hud_frame(True, True, {slot: 12.3 for slot in slots})
+    for bit in range(32, 8 * len(base[1])):
+      with self.subTest(bit=bit):
+        self.mode(RAW_LONG["lkas"])
+        altered = bytearray(base[1])
+        altered[bit // 8] ^= 1 << (bit % 8)
+        self.assertEqual(self.safety.safety_tx_hook(self.packet(resign(base, altered))), bool(free >> bit & 1))
+    for byte3 in range(256):
+      with self.subTest(byte3=hex(byte3)):
+        self.mode(RAW_LONG["lkas"])
+        altered = bytearray(base[1])
+        altered[3] = byte3
+        self.assertEqual(self.safety.safety_tx_hook(self.packet(resign(base, altered))), byte3 in (0x08, 0x1C))
+
+  def test_cluster_hud_stock_rear_body_follows_safety_levels(self):
+    if self.release:
+      self.skipTest("RELEASE denies all four exact Ioniq 6 LONG profiles")
+    _, cp = params("lkas")
+    packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
+    for left in (False, True):
+      for right in (False, True):
+        for left_lamp in (False, True):
+          for right_lamp in (False, True):
+            safety_left = (1 + int(left_lamp)) if left else 0
+            safety_right = (1 + int(right_lamp)) if right else 0
+            # Shown level: 0 only when clear; when occupied 1, or 2 with the held lamp. Sound only at 2.
+            allowed = {stock_rear_body(shown_left, shown_right, drive, left_sound, right_sound)[3:]
+                       for shown_left in ((0,) if safety_left == 0 else (1, safety_left))
+                       for shown_right in ((0,) if safety_right == 0 else (1, safety_right))
+                       for drive in (False, True)
+                       for left_sound in ((False, True) if shown_left == 2 else (False,))
+                       for right_sound in ((False, True) if shown_right == 2 else (False,))}
+            with self.subTest(sources=(left, right, left_lamp, right_lamp)):
+              self.mode(RAW_LONG["lkas"])
+              self.bsm_physical(packer, left=left, right=right, left_lamp=left_lamp, right_lamp=right_lamp)
+              counter = 0
+              for shown_left in (0, 1, 2):
+                for shown_right in (0, 1, 2):
+                  for drive in (False, True):
+                    for left_sound in (False, True):
+                      for right_sound in (False, True):
+                        counter += 1
+                        rear_body = stock_rear_body(shown_left, shown_right, drive, left_sound, right_sound)
+                        rear, front = create_ioniq6_blindspot_status(counter, BlindspotStatus(0, 0), rear=rear_body)
+                        accepted = rear_body[3:] in allowed
+                        self.assertEqual(self.safety.safety_tx_hook(self.packet(rear)), accepted,
+                                         (shown_left, shown_right, drive, left_sound, right_sound))
+                        if accepted:
+                          self.assertTrue(self.safety.safety_tx_hook(self.packet(front)))
+
+              # Every single-bit change of an accepted body is accepted only if it is another allowed body.
+              rear_body = stock_rear_body(safety_left, safety_right, True, safety_left == 2, safety_right == 2)
+              for bit in range(24, 8 * len(rear_body)):
+                counter += 1
+                altered = bytearray(rear_body)
+                altered[bit // 8] ^= 1 << (bit % 8)
+                rear, _ = create_ioniq6_blindspot_status(counter, BlindspotStatus(0, 0), rear=bytes(altered))
+                physical, _ = create_ioniq6_blindspot_status(counter, BlindspotStatus(safety_left, safety_right))
+                neutral = bytes(7) + b"\x80" + bytes(16)
+                expected = bytes(altered[3:]) in allowed or rear[1][3:] == physical[1][3:] or bytes(altered) == neutral
+                self.assertEqual(self.safety.safety_tx_hook(self.packet(rear)), expected, bit)
 
   def test_110_actual_controller_cycles_keep_both_steering_channels_paired(self):
     if self.release:

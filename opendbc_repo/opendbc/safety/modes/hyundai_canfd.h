@@ -1264,9 +1264,21 @@ static bool hyundai_canfd_tx_hook_valid(const CANPacket_t *msg) {
     if (msg->addr == 0x200U) expected = adr_200;
     if (msg->addr == 0x345U) expected = adr_345;
     if (msg->addr == 0x1DAU) expected = adr_1da;
+    // 0x1EA also carries the cluster HUD (ioniq6_cluster_hud): stock's byte 3 (0x08), the active bit and the four
+    // adjacent-car slots (distance and companion bits). These bits are display only; every other bit stays pinned.
+    const uint8_t adr_1ea_hud[29] = {
+      [1] = 0x01U, [2] = 0xC0U, [3] = 0xFFU, [4] = 0x01U, [5] = 0x1EU, [6] = 0xF9U, [7] = 0x3FU, [8] = 0x1EU,
+      [9] = 0x01U, [14] = 0xF8U, [15] = 0x3FU, [16] = 0x1EU, [17] = 0xF9U, [18] = 0xE7U, [19] = 0x01U, [20] = 0x01U,
+    };
     if (expected != NULL) {
       for (uint8_t i = 3U; i < GET_LEN(msg); i++) {
-        tx &= msg->data[i] == expected[i - 3U];
+        if (msg->addr == 0x1EAU) {
+          const uint8_t free_bits = adr_1ea_hud[i - 3U];
+          const bool hud_byte3 = (i == 3U) && (msg->data[i] == 0x08U);
+          tx &= hud_byte3 || ((msg->data[i] & (uint8_t)~free_bits) == expected[i - 3U]);
+        } else {
+          tx &= msg->data[i] == expected[i - 3U];
+        }
       }
     } else {
       // 0x160 byte 3 is a source warning counter; all other bytes are fixed.
@@ -1332,7 +1344,27 @@ static bool hyundai_canfd_tx_hook_valid(const CANPacket_t *msg) {
       // Only the complete frozen neutral indication may replace a detection.
       neutral_body &= msg->data[i] == ((i == 7) ? 0x80U : 0U);
     }
-    valid &= physical_body || neutral_body;
+    // Stock-like body (ioniq6_bsm.stock_rear_body, cluster HUD): BCW_Sta/BCA_Sta follow drive, the side levels follow
+    // the corner bits, and a side may escalate (and sound) only at level 2.
+    const uint8_t stock_left = (msg->data[3] >> 6U) & 3U;
+    const uint8_t stock_right = msg->data[4] & 3U;
+    const bool left_sound = (msg->data[4] & 0x04U) != 0U;
+    const bool right_sound = (msg->data[4] & 0x10U) != 0U;
+    const bool left_ok = ((left == 0U) && (stock_left == 0U)) ||
+                          ((left != 0U) && ((stock_left == 1U) || (stock_left == left)));
+    const bool right_ok = ((right == 0U) && (stock_right == 0U)) ||
+                           ((right != 0U) && ((stock_right == 1U) || (stock_right == right)));
+    bool stock_body = left_ok && right_ok && (!left_sound || (stock_left == 2U)) && (!right_sound || (stock_right == 2U));
+    const uint8_t drive = msg->data[3] & 1U;
+    stock_body &= ((msg->data[3] & 0x3EU) == 0x02U) && ((msg->data[4] & 0xE8U) == 0U) &&
+                  (msg->data[7] == 0x88U) && (msg->data[8] == (drive | 0x02U)) &&
+                  (msg->data[16] == (stock_left | (stock_right << 2U)));
+    for (int i = 5; i < 24; i++) {
+      if ((i != 7) && (i != 8) && (i != 16)) {
+        stock_body &= msg->data[i] == 0U;
+      }
+    }
+    valid &= physical_body || neutral_body || stock_body;
     if (valid) {
       hyundai_canfd_ioniq6_bsm_counter_seen = true;
       hyundai_canfd_ioniq6_bsm_counter = msg->data[2];

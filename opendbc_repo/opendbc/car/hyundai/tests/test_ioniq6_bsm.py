@@ -8,13 +8,23 @@ from opendbc.car import Bus, CanData, gen_empty_fingerprint, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.hyundaicanfd import create_ioniq6_blindspot_status, hkg_can_fd_checksum
-from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus, Ioniq6BlindspotSources
+from opendbc.car.hyundai.ioniq6_bsm import BlindspotStatus, Ioniq6BlindspotSources, stock_rear_body
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.ioniq6_handoff import build_ioniq6_hda2_long_candidate
 from opendbc.car.hyundai.values import CAR, DBC
 
 
 CASES = json.loads((Path(__file__).parent / "testdata" / "ioniq6_bsm_frozen.json").read_text())["cases"]
+
+
+def stock_frames(counter, status, frames, drive=False):
+  """Expected paired frames under openpilot long: the stock-like 0x1BA body (cluster HUD). The sound bits are taken
+  from the sent frame (test_ioniq6_cluster_hud checks the chime), but only an escalated side may chime."""
+  rear = next(payload for addr, payload, _ in frames if addr == 0x1BA)
+  left_sound, right_sound = bool(rear[4] & 0x04), bool(rear[4] & 0x10)
+  assert not (left_sound and status.left != 2) and not (right_sound and status.right != 2)
+  return create_ioniq6_blindspot_status(counter, status, rear=stock_rear_body(status.left, status.right, drive,
+                                                                              left_sound, right_sound))
 
 
 def long_params():
@@ -124,15 +134,15 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
     control = structs.CarControl()
     _, frames = controller.update(control.as_reader(), ci.CS, t - 9_000_000_000)
     rear_front = [(addr, payload, bus) for addr, payload, bus in frames if addr in (0x1BA, 0x1E5)]
-    self.assertEqual(rear_front, create_ioniq6_blindspot_status(0, BlindspotStatus(1, 0)))
+    self.assertEqual(rear_front, stock_frames(0, BlindspotStatus(1, 0), rear_front))
     for i in range(1, 5):
       controller.update(control.as_reader(), ci.CS, t - 9_000_000_000 + i * 10_000_000)
     ci.update([(t + 50_000_000, [packer.make_can_msg("BLINDSPOTS_FRONT_CORNER_2", 1, {"SIDE_DETECT_STATE": 0x10}),
                                packer.make_can_msg("BLINKERS", 1, {})])])
     ci.CS.out.vEgoRaw = 10.0
     _, next_frames = controller.update(control.as_reader(), ci.CS, t - 9_000_000_000 + 50_000_000)
-    self.assertEqual([(addr, payload, bus) for addr, payload, bus in next_frames if addr in (0x1BA, 0x1E5)],
-                     create_ioniq6_blindspot_status(1, BlindspotStatus(1, 0)))
+    rear_front = [(addr, payload, bus) for addr, payload, bus in next_frames if addr in (0x1BA, 0x1E5)]
+    self.assertEqual(rear_front, stock_frames(1, BlindspotStatus(1, 0), rear_front))
     for i in range(6, 10):
       controller.update(control.as_reader(), ci.CS, t - 9_000_000_000 + i * 10_000_000)
     # An unrelated physical CAN update advances BOOTTIME without refreshing the
@@ -141,7 +151,8 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
     _, stale = controller.update(control.as_reader(), ci.CS, t - 9_000_000_000 + 160_000_000)
     self.assertFalse(any(addr in (0x1BA, 0x1E5) for addr, _, _ in stale))
 
-  def test_controller_low_speed_indication_boundary_and_source_preservation(self):
+  def test_controller_shows_presence_at_every_speed_and_preserves_sources(self):
+    # 6.x rule (cluster HUD): no speed gate, and a lit lamp alone does not escalate (no blinker request here).
     cp = long_params()
     ci = CarInterface(cp)
     controller = CarController(DBC[cp.carFingerprint], cp)
@@ -172,14 +183,13 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
             counter = controller.ioniq6_bsm_counter
             _, frames = controller.update(control.as_reader(), ci.CS, t)
             status_frames = [(addr, payload, bus) for addr, payload, bus in frames if addr in (0x1BA, 0x1E5)]
-            expected = (BlindspotStatus(0, 0) if speed < threshold or 2 in (source_status.left, source_status.right)
-                        else source_status)
-            self.assertEqual(status_frames, create_ioniq6_blindspot_status(counter, expected))
+            expected = BlindspotStatus(int(left), int(right))
+            self.assertEqual(status_frames, stock_frames(counter, expected, status_frames))
             self.assertEqual(sources.status(t), source_status)
             for addr, payload, _ in status_frames:
               self.assertEqual(payload[2], counter)
               self.assertEqual(int.from_bytes(payload[:2], "little"), hkg_can_fd_checksum(addr, None, bytearray(payload)))
-            # The speed filter does not change the existing paired-send cadence.
+            # The paired-send cadence is unchanged.
             for i in range(1, 5):
               _, skipped = controller.update(control.as_reader(), ci.CS, t + i * 10_000_000)
               self.assertFalse(any(addr in (0x1BA, 0x1E5) for addr, _, _ in skipped))
@@ -211,8 +221,12 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
           actual = [(addr, payload, bus) for addr, payload, bus in frames if addr in (0x1BA, 0x1E5)]
           source_status = sources.status(t)
           assert source_status is not None
-          expected = source_status if request == 'matching' else BlindspotStatus(0, 0)
-          self.assertEqual(actual, create_ioniq6_blindspot_status(counter, expected), 'UNQUEUED_BLINDSPOT_WARNING')
+          # 6.x rule: the occupied side escalates with its own blinker request (hazards too); the lamp alone does not.
+          if physical_left:
+            expected = BlindspotStatus(2 if control.leftBlinker else 1, 0)
+          else:
+            expected = BlindspotStatus(0, 2 if control.rightBlinker else 1)
+          self.assertEqual(actual, stock_frames(counter, expected, actual))
           self.assertEqual(sources.status(t), BlindspotStatus(2, 0) if physical_left else BlindspotStatus(0, 2))
           for offset in range(1, 5):
             _, skipped = controller.update(control.as_reader(), ci.CS, t + offset * 10_000_000)
@@ -243,8 +257,8 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
         control.rightBlinker = queued and helper.lane_change_direction == log.LaneChangeDirection.right
         counter = controller.ioniq6_bsm_counter
         _, frames = controller.update(control.as_reader(), ci.CS, t)
-        self.assertEqual([frame for frame in frames if frame[0] in (0x1BA, 0x1E5)],
-                         create_ioniq6_blindspot_status(counter, expected))
+        status_frames = [frame for frame in frames if frame[0] in (0x1BA, 0x1E5)]
+        self.assertEqual(status_frames, stock_frames(counter, expected, status_frames))
         for offset in range(1, 5):
           controller.update(control.as_reader(), ci.CS, t + offset * 10_000_000)
 
@@ -263,10 +277,10 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
       for _ in range(12):
         helper.update(state, True, 0.0, engaged=True)
       self.assertEqual(helper.lane_change_state, log.LaneChangeState.off)
-      check(BlindspotStatus(0, 0), helper)
+      check(BlindspotStatus(1, 0) if left else BlindspotStatus(0, 1), helper)
       helper.update(state, True, 0.0, engaged=True)
-      check(BlindspotStatus(0, 0), helper)
+      check(BlindspotStatus(1, 0) if left else BlindspotStatus(0, 1), helper)
       helper = DesireHelper()
       helper.update(state, True, 1.0, navigation_turn=True)
       self.assertEqual(helper.lane_change_state, log.LaneChangeState.off)
-      check(BlindspotStatus(0, 0), helper)
+      check(BlindspotStatus(1, 0) if left else BlindspotStatus(0, 1), helper)

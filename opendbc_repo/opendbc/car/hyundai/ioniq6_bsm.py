@@ -33,6 +33,25 @@ def rear_body(status: BlindspotStatus) -> bytes:
   return bytes(body)
 
 
+def stock_rear_body(left: int, right: int, drive: bool, left_sound: bool = False, right_sound: bool = False) -> bytes:
+  """0x1BA body as stock's ADAS ECU sends it (route 000000d1), for openpilot long (ported from 6.x wat-ioniq).
+
+  left/right: 0 clear, 1 occupied, 2 escalated (occupied with that blinker on). The sound fields (BCW_Lt/RtSndWrngSta
+  = 1) chime the cluster. Integrity bytes remain zero.
+  """
+  if left not in (0, 1, 2) or right not in (0, 1, 2):
+    raise ValueError("invalid blind-spot indication")
+  body = bytearray(24)
+  # BCW_Sta (drive), bit 25 (stock sets it), BCW_LtIndSta
+  body[3] = int(drive) | 0x02 | (left << 6)
+  # BCW_RtIndSta, BCW_LtSndWrngSta, BCW_RtSndWrngSta
+  body[4] = right | (int(left_sound) << 2) | (int(right_sound) << 4)
+  body[7] = 0x88  # BCW_IndSta 1, BCA_OnOffEquip2Sta 2
+  body[8] = int(drive) | 0x02  # BCA_Sta (drive), bit 65 (stock sets it)
+  body[16] = left | (right << 2)  # OSMrrLamp_LtIndSta, OSMrrLamp_RtIndSta
+  return bytes(body)
+
+
 class Ioniq6BlindspotSources:
   """One-source-clock status gate for paired dashboard frames.
 

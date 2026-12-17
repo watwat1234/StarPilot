@@ -782,17 +782,17 @@ class TestSingleLineTracking(unittest.TestCase):
       self.assertAlmostEqual(controller.update(source).correction, 0., delta=1e-8)
 
   def test_curve_spacing_limit_shapes_the_target_before_it_ramps(self):
-    # wat: target shaping now passes model.position as base_path to limit_tracking.
+    # wat: target shaping passes model.position as base_path and reduces an oversized raw target before ramping.
     from openpilot.starpilot.lateral.lane_clearance import _center_motion, limit_tracking
     from openpilot.starpilot.lateral.lane_centering import ACQUIRE_TAU, MAX_CORRECTION_JERK
     for sign in (-1., 1.):
-      base, delta, speed = sign * .004, sign * .00004, 25.
-      x, y, _ = _center_motion(base + delta, base, speed, .1)
+      base, speed = sign * .004, 20.
+      x, y, _ = _center_motion(base, base, speed, .1)
       x, y = np.r_[0., x, 50.], np.r_[0., y, y[-1]]
       m = model()
       for index, shift in ((1, -1.8), (2, 1.8)):
         m.laneLines[index].x, m.laneLines[index].y = x.tolist(), (y + shift).tolist()
-      m.position.x, m.position.y = x.tolist(), (y - sign * .7).tolist()
+      m.position.x, m.position.y = x.tolist(), (y - sign * np.where((x >= 19.) & (x <= 21.), .60, .09)).tolist()
       m.position.yStd = [.1] * len(x)
       source = observation(m, base_curvature=base, measured_curvature=base, speed_mps=speed, lateral_delay_s=.1)
       controller = LaneCenteringController()
@@ -800,13 +800,15 @@ class TestSingleLineTracking(unittest.TestCase):
       self.assertGreater(sign * first.correction, 0.)
       raw = raw_correction(m, speed, 0., 0.)
       assert raw is not None
+      unshaped = min(MAX_CORRECTION, max(-MAX_CORRECTION, raw * .3 * 1.5))
       path = controller._tracker.path
       assert path is not None
       base_path = (np.asarray(m.position.x, dtype=float), np.asarray(m.position.y, dtype=float))
-      target = limit_tracking(path, base, min(MAX_CORRECTION, max(-MAX_CORRECTION, raw * .3 * 1.5)),
-                              base, speed, .1, base_path=base_path)
+      target = limit_tracking(path, base, unshaped, base, speed, .1, recovery_budget=.7, base_path=base_path)
+      self.assertLess(abs(target), abs(unshaped) * .8)
       max_step = MAX_CORRECTION_JERK * .01 / speed / speed
-      expected_step = max(-max_step, min(max_step, target * (1. - math.exp(-.01 / ACQUIRE_TAU))))
+      expected_step = target * (1. - math.exp(-.01 / ACQUIRE_TAU))
+      self.assertLess(abs(expected_step), max_step)
       self.assertAlmostEqual(first.correction, expected_step, delta=1e-12)
       assert first.candidate_curvature is not None
       applied = controller.guard_applied(m, base, first.candidate_curvature, base, speed, .1) - base
@@ -1410,6 +1412,27 @@ class TestPlanBaseMotion(unittest.TestCase):
     self.assertEqual(arc_allowed, 0.0)
     self.assertGreater(plan_allowed, 0.0004)
 
+  def test_overshooting_plan_rejects_correction_arc_would_accept(self):
+    from openpilot.starpilot.lateral.lane_clearance import limit_tracking
+    x = np.linspace(0., 50., 33)
+    lane_y = np.zeros_like(x)
+    # Arc at base=-0.002 sits below lane center so positive correction is accepted,
+    # while model.position already overshoots at +0.25 so positive correction is rejected.
+    plan_y = np.full_like(x, 0.25)
+    self.assertEqual(limit_tracking((x, lane_y), -.002, .0005, -.002, 20., .1, recovery_budget=.7), .0005)
+    self.assertEqual(limit_tracking((x, lane_y), -.002, .0005, -.002, 20., .1, recovery_budget=.7,
+                                    base_path=(x, plan_y)), 0.0)
+
+  def test_curved_partial_projection_scales_without_zeroing(self):
+    from openpilot.starpilot.lateral.lane_clearance import _center_motion, limit_tracking
+    x_arc, y_arc, _ = _center_motion(.002, .002, 25., .1)
+    x = np.r_[0., x_arc, 50.]
+    lane_y = np.r_[0., y_arc, y_arc[-1]]
+    plan_y = lane_y - 0.10
+    got = limit_tracking((x, lane_y), .003, .0012, .003, 25., .1, recovery_budget=0., base_path=(x, plan_y))
+    self.assertGreater(got, 0.0)
+    self.assertLess(got, 0.0012)
+
   def test_closing_plan_still_triggers_recovery_damping(self):
     from openpilot.starpilot.lateral.lane_clearance import limit_tracking
     x = np.linspace(0., 50., 33)
@@ -1421,6 +1444,7 @@ class TestPlanBaseMotion(unittest.TestCase):
     damped = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7,
                             base_path=(x, closing_y))
     self.assertGreater(undamped, 0.)
+    self.assertGreater(damped, undamped * 0.4)
     self.assertLess(damped, undamped * 0.7)
 
   def test_invalid_or_short_base_path_falls_back_to_arc(self):
@@ -1433,13 +1457,25 @@ class TestPlanBaseMotion(unittest.TestCase):
     # skipped validation guard fails the equality assertion against the arc fallback.
     bad_paths = [
       None,
+      123,
       "not-a-path",
+      np.array([[0., 50.], [.3, .3]]),
+      (np.array([]), np.array([])),
       (np.array([0.]), np.array([.3])),
+      (np.array(0.), np.array([.3, .3])),
+      (np.array([[0., 50.], [0., 50.]]), np.array([.3, .3])),
+      (np.array([0., 50.]), np.array([[.3, .3], [.3, .3]])),
       (np.array([0., 50.]), np.array([.3, .3, .3])),
       (np.array([0., 20., 10., 50.]), np.full(4, .3)),
+      (np.array([0., 20., 20., 50.]), np.full(4, .3)),
+      (np.array([0., math.inf]), np.array([.3, .3])),
+      (np.array([-math.inf, 50.]), np.array([.3, .3])),
       (np.array([0., 50.]), np.array([.3, math.nan])),
       (np.array([0., 50.]), np.array([.3, math.inf])),
       (np.array([False, True]), np.array([.3, .3])),
+      (np.array(["0.", "50."]), np.array([.3, .3])),
+      (np.array([0., 50.]), np.array([False, True])),
+      (np.array([0., 50.]), np.array(["0.3", "0.3"])),
       (np.array([5., 50.]), np.array([.3, .3])),
       (np.array([0., 20.]), np.array([.3, .3])),
     ]
@@ -1447,16 +1483,24 @@ class TestPlanBaseMotion(unittest.TestCase):
       with self.subTest(bad=bad):
         got = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7, base_path=bad)
         self.assertEqual(got, expected)
+    # Integer dtype arrays are accepted as valid numeric paths.
+    int_allowed = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7,
+                                 base_path=(np.array([0, 50]), np.array([0, 0])))
+    self.assertEqual(int_allowed, expected)
 
   def test_update_passes_model_position_as_base_path(self):
     from openpilot.starpilot.lateral import lane_clearance
     source = TestCurvePositionFeedback.source()
-    controller = LaneCenteringController()
-    with patch('openpilot.starpilot.lateral.lane_centering.limit_tracking', wraps=lane_clearance.limit_tracking) as tracking:
-      controller.update(source)
-      self.assertTrue(tracking.called)
-      base_path = tracking.call_args.kwargs.get('base_path')
-      self.assertIsNotNone(base_path)
-      self.assertEqual(len(base_path), 2)
-      np.testing.assert_allclose(base_path[0], source.model.position.x)
-      np.testing.assert_allclose(base_path[1], source.model.position.y)
+    for label, obs in (('builder', source), ('reader', replace(source, model=source.model.as_reader()))):
+      with self.subTest(kind=label):
+        controller = LaneCenteringController()
+        with patch('openpilot.starpilot.lateral.lane_centering.limit_tracking', wraps=lane_clearance.limit_tracking) as tracking:
+          # Run two ticks to exercise both cache miss and _geometry_cache hit on the reader path.
+          for _ in range(2):
+            controller.update(obs)
+            self.assertTrue(tracking.called)
+            base_path = tracking.call_args.kwargs.get('base_path')
+            self.assertIsNotNone(base_path)
+            self.assertEqual(len(base_path), 2)
+            np.testing.assert_allclose(base_path[0], source.model.position.x)
+            np.testing.assert_allclose(base_path[1], source.model.position.y)

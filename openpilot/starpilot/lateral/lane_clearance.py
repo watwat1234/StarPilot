@@ -138,11 +138,10 @@ def _limit_body_envelope(edges, base, correction, measured, speed, delay, body):
 
 # wat: validate optional model-plan base path for limit_tracking; fall back to arc when invalid or short.
 def _valid_base_path(base_path, x_selected):
-  if base_path is None:
+  if not isinstance(base_path, tuple) or len(base_path) != 2 or len(x_selected) == 0:
     return None
   try:
-    px, py = base_path
-    px, py = np.asarray(px), np.asarray(py)
+    px, py = np.asarray(base_path[0]), np.asarray(base_path[1])
   except (TypeError, ValueError, OverflowError):
     return None
   if (px.ndim != 1 or py.ndim != 1 or len(px) < 2 or len(px) != len(py) or
@@ -151,7 +150,7 @@ def _valid_base_path(base_path, x_selected):
   px, py = px.astype(float), py.astype(float)
   if not np.isfinite(px).all() or not np.isfinite(py).all() or not np.all(np.diff(px) > 0):
     return None
-  if x_selected[0] < px[0] or x_selected[-1] > px[-1]:
+  if float(np.min(x_selected)) < px[0] or float(np.max(x_selected)) > px[-1]:
     return None
   return px, py
 

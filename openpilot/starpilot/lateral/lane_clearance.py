@@ -136,7 +136,28 @@ def _limit_body_envelope(edges, base, correction, measured, speed, delay, body):
   return 0.
 
 
-def limit_tracking(path, base: float, correction: float, measured: float, speed: float, delay: float, *, recovery_budget: float = 0.) -> float:
+# wat: validate optional model-plan base path for limit_tracking; fall back to arc when invalid or short.
+def _valid_base_path(base_path, x_selected):
+  if base_path is None:
+    return None
+  try:
+    px, py = base_path
+    px, py = np.asarray(px), np.asarray(py)
+  except (TypeError, ValueError, OverflowError):
+    return None
+  if (px.ndim != 1 or py.ndim != 1 or len(px) < 2 or len(px) != len(py) or
+      px.dtype.kind not in "fiu" or py.dtype.kind not in "fiu"):
+    return None
+  px, py = px.astype(float), py.astype(float)
+  if not np.isfinite(px).all() or not np.isfinite(py).all() or not np.all(np.diff(px) > 0):
+    return None
+  if x_selected[0] < px[0] or x_selected[-1] > px[-1]:
+    return None
+  return px, py
+
+
+def limit_tracking(path, base: float, correction: float, measured: float, speed: float, delay: float, *,
+                   recovery_budget: float = 0., base_path=None) -> float:
   """A line-tracking contribution must improve its predicted spacing objective."""
   if not all(math.isfinite(v) for v in (base, correction, measured, speed, delay)) or speed < 5.0 or not 0.0 <= delay <= 1.0:
     return 0.0
@@ -144,12 +165,16 @@ def limit_tracking(path, base: float, correction: float, measured: float, speed:
   selected = (x >= max(2.0, path[0][0])) & (x <= path[0][-1])
   if np.count_nonzero(selected) < 4:
     return 0.0
-  original = float(np.mean((y[selected] - np.interp(x[selected], *path)) ** 2))
+  # wat: use the model's planned path as the nominal trajectory when valid and covering the selected horizon,
+  # keeping _center_motion for the added correction's lateral shift (cy - y) and as fallback.
+  valid_base = _valid_base_path(base_path, x[selected])
+  base_y = np.interp(x[selected], *valid_base) if valid_base is not None else y[selected]
+  error = base_y - np.interp(x[selected], *path)
+  original = float(np.mean(error ** 2))
   cx, cy, _ = _center_motion(base + correction, measured, speed, delay)
   if not np.all((cx[selected] >= path[0][0]) & (cx[selected] <= path[0][-1])):
     return 0.0
-  error = y[selected] - np.interp(x[selected], *path)
-  delta = cy[selected] - np.interp(cx[selected], *path) - error
+  delta = base_y + (cy[selected] - y[selected]) - np.interp(cx[selected], *path) - error
   sensitivity = float(delta @ delta)
   if sensitivity <= 1e-24:
     return 0.0
@@ -170,7 +195,7 @@ def limit_tracking(path, base: float, correction: float, measured: float, speed:
   for _ in range(3):
     cx, cy, _ = _center_motion(base + correction * factor, measured, speed, delay)
     if np.all((cx[selected] >= path[0][0]) & (cx[selected] <= path[0][-1])):
-      candidate = float(np.mean((cy[selected] - np.interp(cx[selected], *path)) ** 2))
+      candidate = float(np.mean((base_y + (cy[selected] - y[selected]) - np.interp(cx[selected], *path)) ** 2))
       if candidate <= original + 1e-12:
         return correction * factor
     factor *= 0.5

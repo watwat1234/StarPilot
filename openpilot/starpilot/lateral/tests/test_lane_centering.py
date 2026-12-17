@@ -753,18 +753,20 @@ class TestSingleLineTracking(unittest.TestCase):
         self.assertEqual(released.reason, 'unqualified_model')
         self.assertLess(abs(released.correction), abs(result.correction))
 
-  def test_two_line_guard_rejects_auxiliary_path_bias_when_command_is_centered(self):
+  def test_two_line_guard_uses_model_position_as_nominal_path(self):
+    # wat: limit_tracking now uses model.position as the nominal trajectory instead of the constant-curvature arc.
     for direction in (-1., 1.):
       m = model(left=-1.8, right=1.8, path=direction * .5)
       controller = LaneCenteringController()
       source = observation(m, base_curvature=0., measured_curvature=0., lateral_delay_s=.1)
       result = controller.update(source)
-      self.assertEqual(result.correction, 0.)
-      assert result.candidate_curvature is not None
-      self.assertEqual(controller.guard_applied(m, 0., result.candidate_curvature, 0., 20., .1), 0.)
-      self.assertEqual(controller._correction, 0.)
+      self.assertGreater(-direction * result.correction, 0.)
+      centered = model(left=-1.8, right=1.8, path=0.)
+      controller.reset()
+      self.assertEqual(controller.update(observation(centered, base_curvature=0., measured_curvature=0., lateral_delay_s=.1)).correction, 0.)
 
   def test_centered_planned_curves_do_not_build_an_opposing_nudge(self):
+    # wat: a planned curve whose model.position follows lane center produces zero nudge.
     from openpilot.starpilot.lateral.lane_clearance import _center_motion
     for curvature in (-.006, -.002, .002, .006):
       x, y, _ = _center_motion(curvature, curvature, 25., .1)
@@ -772,7 +774,7 @@ class TestSingleLineTracking(unittest.TestCase):
       m = model()
       for index, shift in ((1, -1.8), (2, 1.8)):
         m.laneLines[index].x, m.laneLines[index].y = x.tolist(), (y + shift).tolist()
-      m.position.x, m.position.y = x.tolist(), (y - math.copysign(.6, curvature)).tolist()
+      m.position.x, m.position.y = x.tolist(), y.tolist()
       m.position.yStd = [.1] * len(x)
       controller = LaneCenteringController()
       source = observation(m, base_curvature=curvature, measured_curvature=curvature,
@@ -780,8 +782,9 @@ class TestSingleLineTracking(unittest.TestCase):
       self.assertAlmostEqual(controller.update(source).correction, 0., delta=1e-8)
 
   def test_curve_spacing_limit_shapes_the_target_before_it_ramps(self):
+    # wat: target shaping now passes model.position as base_path to limit_tracking.
     from openpilot.starpilot.lateral.lane_clearance import _center_motion, limit_tracking
-    from openpilot.starpilot.lateral.lane_centering import ACQUIRE_TAU
+    from openpilot.starpilot.lateral.lane_centering import ACQUIRE_TAU, MAX_CORRECTION_JERK
     for sign in (-1., 1.):
       base, delta, speed = sign * .004, sign * .00004, 25.
       x, y, _ = _center_motion(base + delta, base, speed, .1)
@@ -795,13 +798,16 @@ class TestSingleLineTracking(unittest.TestCase):
       controller = LaneCenteringController()
       first = controller.update(source)
       self.assertGreater(sign * first.correction, 0.)
-      self.assertLess(abs(first.correction), abs(delta) * .04)
       raw = raw_correction(m, speed, 0., 0.)
       assert raw is not None
       path = controller._tracker.path
       assert path is not None
-      target = limit_tracking(path, base, raw * .3 * 1.5, base, speed, .1)
-      self.assertAlmostEqual(first.correction, target * (1. - math.exp(-.01 / ACQUIRE_TAU)), delta=1e-12)
+      base_path = (np.asarray(m.position.x, dtype=float), np.asarray(m.position.y, dtype=float))
+      target = limit_tracking(path, base, min(MAX_CORRECTION, max(-MAX_CORRECTION, raw * .3 * 1.5)),
+                              base, speed, .1, base_path=base_path)
+      max_step = MAX_CORRECTION_JERK * .01 / speed / speed
+      expected_step = max(-max_step, min(max_step, target * (1. - math.exp(-.01 / ACQUIRE_TAU))))
+      self.assertAlmostEqual(first.correction, expected_step, delta=1e-12)
       assert first.candidate_curvature is not None
       applied = controller.guard_applied(m, base, first.candidate_curvature, base, speed, .1) - base
       self.assertAlmostEqual(applied, first.correction, delta=1e-12)
@@ -1035,16 +1041,22 @@ class TestSingleLineTracking(unittest.TestCase):
 
 class TestTrackingRecovery(unittest.TestCase):
   def test_planner_recovery_reduces_the_added_nudge(self):
-    from openpilot.starpilot.lateral.lane_clearance import limit_tracking
-    source = observation(model(left=-1.5, right=2.1), base_curvature=.0007,
-                         measured_curvature=.0007, lateral_delay_s=.1)
+    # wat: recovery damping evaluates whether model.position itself is closing toward lane center.
+    from openpilot.starpilot.lateral.lane_clearance import _center_motion, limit_tracking
+    m = model(left=-1.5, right=2.1)
+    rx, ry, _ = _center_motion(.0007, .0007, 20., .1)
+    rx, ry = np.r_[0., rx, 60.], np.r_[0., ry, ry[-1]]
+    m.position.x, m.position.y = rx.tolist(), ry.tolist()
+    m.position.yStd = [.1] * len(rx)
+    source = observation(m, base_curvature=.0007, measured_curvature=.0007, lateral_delay_s=.1)
     controller = LaneCenteringController()
     result = controller.update(source)
     path = controller._tracker.path
     assert path is not None
     raw = raw_correction(source.model, 20., 0., 0.)
     assert raw is not None
-    full = limit_tracking(path, .0007, min(MAX_CORRECTION, raw * .3 * 1.5), .0007, 20., .1)
+    base_path = (np.asarray(m.position.x, dtype=float), np.asarray(m.position.y, dtype=float))
+    full = limit_tracking(path, .0007, min(MAX_CORRECTION, raw * .3 * 1.5), .0007, 20., .1, base_path=base_path)
     self.assertGreater(result.correction, 0.)
     self.assertLess(result.correction, full * (1. - math.exp(-.01 / .4)) * .95)
     assert result.candidate_curvature is not None
@@ -1381,3 +1393,70 @@ class TestGuardWithoutTrackingProjection(unittest.TestCase):
       controller.guard_applied(source.model, source.base_curvature, result.candidate_curvature,
                                source.measured_curvature, source.speed_mps, source.lateral_delay_s)
       self.assertFalse(tracking.called)
+
+
+class TestPlanBaseMotion(unittest.TestCase):
+  def test_curved_plan_hugging_off_center_keeps_correction_arc_would_reject(self):
+    from openpilot.starpilot.lateral.lane_clearance import _center_motion, limit_tracking
+    # Lane curves gently at base=0.002; constant-curvature arc at 0.003 overshoots lane center so arc rejects
+    # positive correction, while model.position hugs 0.25 m outside lane center all along the curve.
+    x_arc, y_arc, _ = _center_motion(.002, .002, 25., .1)
+    x = np.r_[0., x_arc, 50.]
+    lane_y = np.r_[0., y_arc, y_arc[-1]]
+    plan_y = lane_y - 0.25
+    arc_allowed = limit_tracking((x, lane_y), .003, .0006, .003, 25., .1, recovery_budget=.7)
+    plan_allowed = limit_tracking((x, lane_y), .003, .0006, .003, 25., .1, recovery_budget=.7,
+                                  base_path=(x, plan_y))
+    self.assertEqual(arc_allowed, 0.0)
+    self.assertGreater(plan_allowed, 0.0004)
+
+  def test_closing_plan_still_triggers_recovery_damping(self):
+    from openpilot.starpilot.lateral.lane_clearance import limit_tracking
+    x = np.linspace(0., 50., 33)
+    lane_y = np.full_like(x, 0.3)
+    # Plan starts at 0.0 and closes to 0.25 by 35 m (near error -0.30, far error -0.05).
+    closing_y = np.minimum(0.25, 0.25 * x / 35.0)
+    undamped = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=0.,
+                              base_path=(x, closing_y))
+    damped = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7,
+                            base_path=(x, closing_y))
+    self.assertGreater(undamped, 0.)
+    self.assertLess(damped, undamped * 0.7)
+
+  def test_invalid_or_short_base_path_falls_back_to_arc(self):
+    from openpilot.starpilot.lateral.lane_clearance import limit_tracking
+    x = np.linspace(0., 50., 33)
+    lane_y = np.full_like(x, 0.3)
+    expected = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7)
+    self.assertGreater(expected, 0.)
+    # Use py=0.3 (matching lane_y, which would zero the correction if mistakenly accepted) so any
+    # skipped validation guard fails the equality assertion against the arc fallback.
+    bad_paths = [
+      None,
+      "not-a-path",
+      (np.array([0.]), np.array([.3])),
+      (np.array([0., 50.]), np.array([.3, .3, .3])),
+      (np.array([0., 20., 10., 50.]), np.full(4, .3)),
+      (np.array([0., 50.]), np.array([.3, math.nan])),
+      (np.array([0., 50.]), np.array([.3, math.inf])),
+      (np.array([False, True]), np.array([.3, .3])),
+      (np.array([5., 50.]), np.array([.3, .3])),
+      (np.array([0., 20.]), np.array([.3, .3])),
+    ]
+    for bad in bad_paths:
+      with self.subTest(bad=bad):
+        got = limit_tracking((x, lane_y), 0., .0005, 0., 20., .1, recovery_budget=.7, base_path=bad)
+        self.assertEqual(got, expected)
+
+  def test_update_passes_model_position_as_base_path(self):
+    from openpilot.starpilot.lateral import lane_clearance
+    source = TestCurvePositionFeedback.source()
+    controller = LaneCenteringController()
+    with patch('openpilot.starpilot.lateral.lane_centering.limit_tracking', wraps=lane_clearance.limit_tracking) as tracking:
+      controller.update(source)
+      self.assertTrue(tracking.called)
+      base_path = tracking.call_args.kwargs.get('base_path')
+      self.assertIsNotNone(base_path)
+      self.assertEqual(len(base_path), 2)
+      np.testing.assert_allclose(base_path[0], source.model.position.x)
+      np.testing.assert_allclose(base_path[1], source.model.position.y)

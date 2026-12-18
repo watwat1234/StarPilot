@@ -1504,3 +1504,146 @@ class TestPlanBaseMotion(unittest.TestCase):
             self.assertEqual(len(base_path), 2)
             np.testing.assert_allclose(base_path[0], source.model.position.x)
             np.testing.assert_allclose(base_path[1], source.model.position.y)
+
+
+class TestWeaveDamping(unittest.TestCase):
+  @staticmethod
+  def _obs(error_m: float, *, speed: float = 13.4, base: float = 0.0, accel: float | None = 0.0,
+           smoothing: bool = True, dt: float = 0.01, turn_signal: bool = False,
+           measured: float | None = None, delay: float | None = None, sample_id: int = 1) -> LaneCenteringInput:
+    m = model(left=-1.8 + error_m, right=1.8 + error_m)
+    settings = LaneCenteringSettings(enabled=True, offset_m=0.0, e2e_authority=0.0,
+                                     pause_on_signal=True, strength=1.0, smoothing=smoothing)
+    return LaneCenteringInput(
+      model=m, model_sample_id=sample_id, model_valid=True, base_curvature=base,
+      speed_mps=speed, mode=ControlMode.COMBINED, lateral_active=True,
+      settings=settings, elapsed_seconds=dt, turn_signal_active=turn_signal,
+      measured_curvature=measured, lateral_delay_s=delay, accel_mps2=accel,
+    )
+
+  def test_oscillating_small_error_damped_and_speed_scheduled(self):
+    def peak_corr(speed: float, smoothing: bool) -> float:
+      ctl = LaneCenteringController()
+      peaks = []
+      for i in range(600):
+        err = 0.14 * math.sin(2.0 * math.pi * (i * 0.01) / 4.0)
+        res = ctl.update(self._obs(err, speed=speed, smoothing=smoothing, sample_id=i + 1))
+        if i >= 200:
+          peaks.append(abs(res.correction))
+      return max(peaks)
+
+    raw_30 = peak_corr(13.4, False)
+    smooth_30 = peak_corr(13.4, True)
+    raw_70 = peak_corr(31.3, False)
+    smooth_70 = peak_corr(31.3, True)
+    self.assertGreater(raw_30, 0.0)
+    self.assertLess(smooth_30, raw_30 * 0.25)
+    self.assertGreater(raw_70, 0.0)
+    self.assertGreater(smooth_70, 0.0)
+    self.assertLess(smooth_70, raw_70)
+    # 30 mph (tau 2.25 s) attenuates more strongly than 70 mph (tau 0.75 s).
+    self.assertLess(smooth_30 / raw_30, smooth_70 / raw_70)
+
+  def test_large_error_and_curve_bypass(self):
+    for label, kwargs in (
+      ('large_error', {'error_m': 0.32, 'speed': 13.4, 'base': 0.0}),
+      ('curve', {'error_m': 0.12, 'speed': 20.0, 'base': 1.1 / (20.0 * 20.0)}),
+    ):
+      with self.subTest(case=label):
+        ctl_raw = LaneCenteringController()
+        ctl_smooth = LaneCenteringController()
+        r_raw = ctl_raw.update(self._obs(smoothing=False, **kwargs))
+        r_smooth = ctl_smooth.update(self._obs(smoothing=True, **kwargs))
+        self.assertAlmostEqual(r_smooth.correction, r_raw.correction, places=12)
+
+  def test_accel_bypass_and_none_vs_nonfinite(self):
+    # High longitudinal accel bypasses smoothing.
+    ctl_raw = LaneCenteringController()
+    ctl_fast = LaneCenteringController()
+    self.assertAlmostEqual(
+      ctl_fast.update(self._obs(0.12, accel=2.5, smoothing=True)).correction,
+      ctl_raw.update(self._obs(0.12, accel=2.5, smoothing=False)).correction,
+      places=12,
+    )
+    # Non-finite accel forces safe bypass.
+    ctl_nan = LaneCenteringController()
+    ctl_raw2 = LaneCenteringController()
+    self.assertAlmostEqual(
+      ctl_nan.update(self._obs(0.12, accel=float('nan'), smoothing=True)).correction,
+      ctl_raw2.update(self._obs(0.12, accel=0.0, smoothing=False)).correction,
+      places=12,
+    )
+    # Omitted accel (None) keeps smoothing active.
+    ctl_none = LaneCenteringController()
+    ctl_none.update(self._obs(0.12, accel=None, smoothing=True))
+    self.assertEqual(ctl_none._smoothing_fast, 0.0)
+    self.assertLess(abs(ctl_none._smoothed_error * 13.4 * 13.4), 0.01)
+
+  def test_fast_hold_releases_without_slow_drag(self):
+    ctl = LaneCenteringController()
+    # Enter a curve (triggers fast=1.0), then return immediately to straight & centered.
+    ctl.update(self._obs(0.12, speed=20.0, base=1.2 / 400.0, smoothing=True, sample_id=1))
+    self.assertAlmostEqual(ctl._smoothing_fast, 1.0, places=9)
+    for i in range(10):
+      ctl.update(self._obs(0.0, speed=20.0, base=0.0, smoothing=True, sample_id=2 + i))
+    # Because fast hold stays near 1.0 over 0.1 s, tau stays small and smoothed error snaps toward 0
+    # (~0.019 m vs ~0.113 m without fast hold at tau ~ 1.62 s).
+    self.assertLess(abs(ctl._smoothed_error * 20.0 * 20.0), 0.03)
+
+  def test_fade_decays_smoothed_error_and_reset_clears(self):
+    ctl = LaneCenteringController()
+    for i in range(100):
+      ctl.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=True, sample_id=i + 1))
+    before = ctl._smoothed_error
+    self.assertGreater(before, 0.0)
+    # Signal release decays smoothed error at tau = 1.0 s (not frozen, not instantly wiped).
+    ctl.update(self._obs(0.12, speed=20.0, turn_signal=True, dt=0.1, smoothing=True, sample_id=101))
+    self.assertAlmostEqual(ctl._smoothed_error, before * math.exp(-0.1), places=12)
+    # Disengage / reset zeroes both states.
+    ctl.reset()
+    self.assertEqual(ctl._smoothed_error, 0.0)
+    self.assertEqual(ctl._smoothing_fast, 0.0)
+
+  def test_unattenuated_probe_does_not_double_step(self):
+    ctl = LaneCenteringController()
+    speed = 20.0
+    dt = 0.01
+    # Providing measured + delay exercises the second raw_correction(..., authority=0.) call.
+    ctl.update(self._obs(0.12, speed=speed, accel=0.0, measured=0.0, delay=0.1, dt=dt, smoothing=True))
+    tau = float(np.interp(speed, (8.0, 13.4, 24.6, 31.3), (1.125, 2.25, 1.125, 0.75)))
+    expected_scaled = (0.12 / (speed * speed)) * (1.0 - math.exp(-dt / tau))
+    self.assertAlmostEqual(ctl._smoothed_error, expected_scaled, places=12)
+
+  def test_single_line_bypasses_smoothing_and_decays_state(self):
+    ctl = LaneCenteringController()
+    ctl.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=True, sample_id=1))
+    before = ctl._smoothed_error
+    self.assertGreater(before, 0.0)
+    m = single(missing_right=True, line=-1.64, edge=10.)
+    m.laneLineStds[1] = 0.02
+    settings = LaneCenteringSettings(enabled=True, offset_m=0.0, e2e_authority=0.0,
+                                     pause_on_signal=True, strength=1.0, smoothing=True)
+    obs = LaneCenteringInput(
+      model=m, model_sample_id=2, model_valid=True, base_curvature=0.0, speed_mps=20.0,
+      mode=ControlMode.COMBINED, lateral_active=True, settings=settings, elapsed_seconds=0.1,
+      accel_mps2=0.0,
+    )
+    ctl_raw = LaneCenteringController()
+    ctl_raw.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=False, sample_id=1))
+    r_smooth = ctl.update(obs)
+    r_raw = ctl_raw.update(replace(obs, settings=replace(settings, smoothing=False)))
+    # Single-line mode bypasses two-line smoothing and decays held smoothed error.
+    self.assertAlmostEqual(ctl._smoothed_error, before * math.exp(-0.1), places=12)
+    self.assertEqual(r_smooth.reason, 'qualified')
+    self.assertEqual(r_smooth.reason, r_raw.reason)
+
+  def test_smoothing_false_clears_state_and_rejects_non_bool(self):
+    ctl = LaneCenteringController()
+    ctl.update(self._obs(0.12, accel=2.5, smoothing=True, sample_id=1))
+    self.assertNotEqual(ctl._smoothed_error, 0.0)
+    ctl.update(self._obs(0.12, accel=0.0, smoothing=False, sample_id=2))
+    self.assertEqual(ctl._smoothed_error, 0.0)
+    self.assertEqual(ctl._smoothing_fast, 0.0)
+    bad_settings = LaneCenteringSettings(enabled=True, smoothing=1)  # type: ignore[arg-type]
+    bad = replace(self._obs(0.12, smoothing=True), settings=bad_settings)
+    self.assertEqual(ctl.update(bad).reason, "invalid_input")

@@ -162,7 +162,7 @@ class LaneRuntimeTests(unittest.TestCase):
         controls = Controls()
         m = model(left=-1.8, right=1.8, path=path_y)
         with mock.patch(f'{__name__}.model', return_value=m):
-          for tick in range(250):  # wat: allow weave-damping tau to cross 0.04 m deadband
+          for tick in range(100):
             feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
             controls.state_control()
         assert controls.last_lane_centering_result is not None
@@ -1229,3 +1229,22 @@ class LaneRuntimeTests(unittest.TestCase):
         self.assertFalse(command.longActive)
       assert controls.last_lane_centering_result is not None
       self.assertGreater(controls.last_lane_centering_result.correction, 0.0)
+
+  def test_weave_damping_always_on_and_aego_wired(self):
+    # wat: verify read_settings enables smoothing (fallback False) and Controls forwards CS.aEgo.
+    with OpenpilotPrefix(), mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
+         mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+      params = Params()
+      publish_corolla_params(params)
+      params.put_bool('LaneCentering', True, block=True)
+      self.assertTrue(read_settings(params).smoothing)
+      params.put('LaneCenteringStrength', float('nan'), block=True)
+      self.assertFalse(read_settings(params).smoothing)
+      params.put('LaneCenteringStrength', 1.0, block=True)
+      controls = Controls()
+      feed(controls, 1_000_000_000, 0)
+      cs = controls.sm['carState'].as_builder()
+      cs.aEgo = -2.5
+      controls.sm.data['carState'] = cs.as_reader()
+      controls.state_control()
+      self.assertAlmostEqual(controls.lane_centering_controller._smoothing_fast, 1.0, places=9)

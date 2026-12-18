@@ -1546,8 +1546,10 @@ class TestWeaveDamping(unittest.TestCase):
 
   def test_large_error_and_curve_bypass(self):
     for label, kwargs in (
-      ('large_error', {'error_m': 0.32, 'speed': 13.4, 'base': 0.0}),
-      ('curve', {'error_m': 0.12, 'speed': 20.0, 'base': 1.1 / (20.0 * 20.0)}),
+      ('large_error_pos', {'error_m': 0.32, 'speed': 13.4, 'base': 0.0}),
+      ('large_error_neg', {'error_m': -0.32, 'speed': 13.4, 'base': 0.0}),
+      ('curve_left', {'error_m': 0.12, 'speed': 20.0, 'base': 1.1 / (20.0 * 20.0)}),
+      ('curve_right', {'error_m': -0.12, 'speed': 20.0, 'base': -1.1 / (20.0 * 20.0)}),
     ):
       with self.subTest(case=label):
         ctl_raw = LaneCenteringController()
@@ -1555,24 +1557,36 @@ class TestWeaveDamping(unittest.TestCase):
         r_raw = ctl_raw.update(self._obs(smoothing=False, **kwargs))
         r_smooth = ctl_smooth.update(self._obs(smoothing=True, **kwargs))
         self.assertAlmostEqual(r_smooth.correction, r_raw.correction, places=12)
+    # Mid-ramp checks pin the lower/upper ramp endpoints (not a hard step at the upper clamp).
+    for label, kwargs in (
+      ('mid_error', {'error_m': -0.225, 'speed': 13.4, 'base': 0.0, 'accel': 0.0}),
+      ('mid_curve', {'error_m': 0.12, 'speed': 20.0, 'base': -0.75 / 400.0, 'accel': 0.0}),
+      ('mid_accel', {'error_m': 0.12, 'speed': 13.4, 'base': 0.0, 'accel': -1.5}),
+    ):
+      with self.subTest(case=label):
+        ctl = LaneCenteringController()
+        ctl.update(self._obs(smoothing=True, **kwargs))
+        self.assertAlmostEqual(ctl._smoothing_fast, 0.5, places=5)
 
   def test_accel_bypass_and_none_vs_nonfinite(self):
-    # High longitudinal accel bypasses smoothing.
-    ctl_raw = LaneCenteringController()
-    ctl_fast = LaneCenteringController()
-    self.assertAlmostEqual(
-      ctl_fast.update(self._obs(0.12, accel=2.5, smoothing=True)).correction,
-      ctl_raw.update(self._obs(0.12, accel=2.5, smoothing=False)).correction,
-      places=12,
-    )
-    # Non-finite accel forces safe bypass.
-    ctl_nan = LaneCenteringController()
-    ctl_raw2 = LaneCenteringController()
-    self.assertAlmostEqual(
-      ctl_nan.update(self._obs(0.12, accel=float('nan'), smoothing=True)).correction,
-      ctl_raw2.update(self._obs(0.12, accel=0.0, smoothing=False)).correction,
-      places=12,
-    )
+    # High longitudinal accel and braking both bypass smoothing.
+    for accel in (2.5, -2.5):
+      ctl_raw = LaneCenteringController()
+      ctl_fast = LaneCenteringController()
+      self.assertAlmostEqual(
+        ctl_fast.update(self._obs(0.12, accel=accel, smoothing=True)).correction,
+        ctl_raw.update(self._obs(0.12, accel=accel, smoothing=False)).correction,
+        places=12,
+      )
+    # Non-finite accel (nan, inf) forces safe bypass.
+    for bad_accel in (float('nan'), float('inf')):
+      ctl_bad = LaneCenteringController()
+      ctl_raw2 = LaneCenteringController()
+      self.assertAlmostEqual(
+        ctl_bad.update(self._obs(0.12, accel=bad_accel, smoothing=True)).correction,
+        ctl_raw2.update(self._obs(0.12, accel=0.0, smoothing=False)).correction,
+        places=12,
+      )
     # Omitted accel (None) keeps smoothing active.
     ctl_none = LaneCenteringController()
     ctl_none.update(self._obs(0.12, accel=None, smoothing=True))
@@ -1588,7 +1602,12 @@ class TestWeaveDamping(unittest.TestCase):
       ctl.update(self._obs(0.0, speed=20.0, base=0.0, smoothing=True, sample_id=2 + i))
     # Because fast hold stays near 1.0 over 0.1 s, tau stays small and smoothed error snaps toward 0
     # (~0.019 m vs ~0.113 m without fast hold at tau ~ 1.62 s).
+    self.assertAlmostEqual(ctl._smoothing_fast, 0.9, places=9)
     self.assertLess(abs(ctl._smoothed_error * 20.0 * 20.0), 0.03)
+    # After 1.0 s total straight, fast hold decays all the way back to 0.0.
+    for i in range(95):
+      ctl.update(self._obs(0.0, speed=20.0, base=0.0, smoothing=True, sample_id=12 + i))
+    self.assertEqual(ctl._smoothing_fast, 0.0)
 
   def test_fade_decays_smoothed_error_and_reset_clears(self):
     ctl = LaneCenteringController()
@@ -1596,9 +1615,13 @@ class TestWeaveDamping(unittest.TestCase):
       ctl.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=True, sample_id=i + 1))
     before = ctl._smoothed_error
     self.assertGreater(before, 0.0)
-    # Signal release decays smoothed error at tau = 1.0 s (not frozen, not instantly wiped).
+    self.assertAlmostEqual(ctl._smoothing_fast, 1.0, places=9)
+    # Signal release decays smoothed error at tau = 1.0 s and fast hold at 1.0 s, floored at 0.
     ctl.update(self._obs(0.12, speed=20.0, turn_signal=True, dt=0.1, smoothing=True, sample_id=101))
     self.assertAlmostEqual(ctl._smoothed_error, before * math.exp(-0.1), places=12)
+    self.assertAlmostEqual(ctl._smoothing_fast, 0.9, places=9)
+    ctl.update(self._obs(0.12, speed=20.0, turn_signal=True, dt=1.5, smoothing=True, sample_id=102))
+    self.assertEqual(ctl._smoothing_fast, 0.0)
     # Disengage / reset zeroes both states.
     ctl.reset()
     self.assertEqual(ctl._smoothed_error, 0.0)
@@ -1613,10 +1636,18 @@ class TestWeaveDamping(unittest.TestCase):
     tau = float(np.interp(speed, (8.0, 13.4, 24.6, 31.3), (1.125, 2.25, 1.125, 0.75)))
     expected_scaled = (0.12 / (speed * speed)) * (1.0 - math.exp(-dt / tau))
     self.assertAlmostEqual(ctl._smoothed_error, expected_scaled, places=12)
+    # Verify unattenuated_filter feeds the smoothed value (with la^2 scaling) into _position_trim weighting:
+    # run past POSITION_ACQUIRE_SECONDS with e2e_authority=0.5 and error above acquire_error (0.2 m).
+    ctl_trim = LaneCenteringController()
+    for i in range(400):
+      base_obs = self._obs(0.22, speed=13.4, accel=0.0, measured=0.0, delay=0.1, dt=0.01,
+                           smoothing=True, sample_id=i + 1)
+      ctl_trim.update(replace(base_obs, settings=replace(base_obs.settings, e2e_authority=0.5)))
+    self.assertGreater(ctl_trim._position_trim, 0.0)
 
   def test_single_line_clips_before_smoothing(self):
     ctl = LaneCenteringController()
-    # Seed two-line tracker with a normal 3.4 m lane, then drop the right line with a huge jump.
+    # Seed two-line tracker with a normal 3.6 m lane, then drop the right line with a huge jump.
     ctl.update(self._obs(0.0, speed=20.0, accel=0.0, smoothing=True, sample_id=1))
     m = single(missing_right=True, line=-0.5, edge=10.)
     m.laneLineStds[1] = 0.02
@@ -1629,8 +1660,9 @@ class TestWeaveDamping(unittest.TestCase):
     )
     res = ctl.update(obs)
     self.assertEqual(res.reason, 'qualified')
-    # Single-line clip runs before smoothing so smoothed error cannot exceed MAX_PATH_DISAGREEMENT / la^2.
+    # Single-line clip runs before smoothing so smoothed error is positive and bounded by MAX_PATH_DISAGREEMENT / la^2.
     max_scaled = ctl._tracker.MAX_PATH_DISAGREEMENT / (20.0 * 20.0)
+    self.assertGreater(ctl._smoothed_error, 0.0)
     self.assertLessEqual(abs(ctl._smoothed_error), max_scaled + 1e-12)
 
   def test_smoothing_false_clears_state_and_rejects_non_bool(self):

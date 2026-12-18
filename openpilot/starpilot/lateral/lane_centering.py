@@ -363,6 +363,8 @@ class LaneCenteringController:
 
   def _smooth_error(self, error: float, lookahead: float, speed: float, base: float, accel: float | None, dt: float) -> float:
     # wat: low-pass error in curvature units before the deadband; bypass on large error, curves, or accel/braking.
+    if not math.isfinite(error):
+      return error
     if accel is None:
       accel_fast = 0.0
     else:
@@ -469,6 +471,9 @@ class LaneCenteringController:
     except (AttributeError, TypeError, ValueError):
       self.reset()
       return self._result(base, "invalid_model")
+    if not settings.smoothing:
+      self._smoothed_error = 0.0
+      self._smoothing_fast = 0.0
     if settings.pause_on_signal and observation.turn_signal_active:
       self._tracker.reset()
       return self._fade(base, dt, "signal_release")
@@ -488,9 +493,6 @@ class LaneCenteringController:
     else:
       self._geometry_cache = None
     tracked = self._tracker.target(observation.model, observation.model_sample_id, speed, dt, offset, revision=geometry)
-    if not settings.smoothing:
-      self._smoothed_error = 0.0
-      self._smoothing_fast = 0.0
     error_filter = (
       (lambda err, la: self._smooth_error(err, la, speed, base, observation.accel_mps2, dt))
       if settings.smoothing else None

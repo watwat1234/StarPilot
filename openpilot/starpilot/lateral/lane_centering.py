@@ -339,7 +339,8 @@ class LaneCenteringController:
       self._correction = 0.0
     return self._result(base, reason)
 
-  def _tracking_correction(self, base: float, correction: float, measured: float, speed: float, delay: float, *, damp_recovery: bool = False) -> float:
+  def _tracking_correction(self, base: float, correction: float, measured: float, speed: float, delay: float, *,
+                           damp_recovery: bool = False, base_path=None) -> float:
     if self._tracker.path is None:
       return correction
     x, y = self._tracker.path
@@ -350,7 +351,8 @@ class LaneCenteringController:
       offset = clip_scalar(offset, -bound, bound)
     spacing = self._tracker.width * .5 if self._tracker.side is None and self._tracker.width is not None else self._tracker.spacing
     budget = max(0., spacing - MIN_CENTER_TO_LINE - abs(offset)) if damp_recovery and spacing is not None else 0.
-    return limit_tracking((x, y + offset), base, correction, measured, speed, delay, recovery_budget=budget)
+    return limit_tracking((x, y + offset), base, correction, measured, speed, delay,
+                          recovery_budget=budget, base_path=base_path)
 
   def guard_applied(self, model, base: float, candidate: float, measured: float, speed: float, delay) -> float:
     if self._body_required and (self._body is None or not self._body.valid):
@@ -492,7 +494,9 @@ class LaneCenteringController:
       else:
         self._position_trim = 0.
         self._position_age = 0.
-      allowed = self._tracking_correction(base, target, measured, speed, delay, damp_recovery=True)
+      # wat: pass the model's planned path as the nominal trajectory for limit_tracking.
+      base_path = paths[2] if paths is not None else _path(getattr(observation.model, "position", None))
+      allowed = self._tracking_correction(base, target, measured, speed, delay, damp_recovery=True, base_path=base_path)
       if allowed != target and target != 0.:
         self._position_trim = clip_scalar(self._position_trim, -abs(allowed) * speed * speed, abs(allowed) * speed * speed)
       target = allowed

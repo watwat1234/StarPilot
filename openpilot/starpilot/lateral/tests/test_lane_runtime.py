@@ -149,23 +149,31 @@ def feed(controls, timestamp, tick, *, active=True, enabled=True, fault=False, o
 
 class LaneRuntimeTests(unittest.TestCase):
   def test_two_lines_do_not_add_curvature_that_opposes_current_spacing_goal(self):
-    with OpenpilotPrefix(), mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
-         mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
-      params = Params()
-      publish_corolla_params(params)
-      params.put_bool('LaneCentering', True, block=True)
-      params.put('LaneCenteringE2EAuthority', 0., block=True)
-      controls = Controls()
-      m = model(left=-1.8, right=1.8, path=-.5)
-      with mock.patch(f'{__name__}.model', return_value=m):
-        for tick in range(100):
-          feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
-          controls.state_control()
-      assert controls.last_lane_centering_result is not None
-      assert controls.last_lane_centering_result is not None
-      self.assertEqual(controls.last_lane_centering_result.correction, 0.)
-      self.assertEqual(controls.lane_centering_applied, 0.)
-      self.assertAlmostEqual(controls.desired_curvature, .0002)
+    # wat: limit_tracking now uses model.position as the nominal path, so an off-center model plan
+    # (path=-0.5 in a centered lane) receives a centering correction, while a centered plan stays at 0.
+    for path_y, expect_positive in ((-.5, True), (0., False)):
+      with self.subTest(path_y=path_y), OpenpilotPrefix(), \
+           mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
+           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+        params = Params()
+        publish_corolla_params(params)
+        params.put_bool('LaneCentering', True, block=True)
+        params.put('LaneCenteringE2EAuthority', 0., block=True)
+        controls = Controls()
+        m = model(left=-1.8, right=1.8, path=path_y)
+        with mock.patch(f'{__name__}.model', return_value=m):
+          for tick in range(100):
+            feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
+            controls.state_control()
+        assert controls.last_lane_centering_result is not None
+        if expect_positive:
+          self.assertGreater(controls.last_lane_centering_result.correction, 0.)
+          self.assertGreater(controls.lane_centering_applied, 0.)
+          self.assertGreater(controls.desired_curvature, .0002)
+        else:
+          self.assertEqual(controls.last_lane_centering_result.correction, 0.)
+          self.assertEqual(controls.lane_centering_applied, 0.)
+          self.assertAlmostEqual(controls.desired_curvature, .0002)
 
   def test_receive_queued_state_before_control_without_extending_old_input(self):
     from openpilot.starpilot.lateral.tests.test_lane_centering import single

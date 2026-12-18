@@ -44,6 +44,14 @@ POSITION_GAIN = 0.5
 POSITION_MAX_JERK = 0.1
 POSITION_TRACKING_ERROR = 0.1
 POSITION_ACQUIRE_ERROR = 0.2
+# wat: pre-deadband curvature-unit error smoothing (ported from 6.x c70c85d00c).
+_SMOOTHING_SPEEDS = (8.0, 13.4, 24.6, 31.3)  # m/s (~18/30/55/70 mph)
+_SMOOTHING_TAUS = (1.125, 2.25, 1.125, 0.75)
+_SMOOTHING_FAST_ERROR = (0.15, 0.30)          # m
+_SMOOTHING_FAST_LAT_ACCEL = (0.5, 1.0)        # m/s^2
+_SMOOTHING_FAST_ACCEL = (1.0, 2.0)            # m/s^2
+_SMOOTHING_FAST_HOLD = 1.0                    # s
+_SMOOTHING_RELEASE_TAU = 1.0                  # s
 
 
 class ControlMode(StrEnum):
@@ -64,6 +72,7 @@ class LaneCenteringSettings:
   e2e_authority: float = 0.5
   pause_on_signal: bool = True
   strength: float = STRENGTH_BASELINE
+  smoothing: bool = False  # wat: default off for unit tests; enabled in lane_runtime.read_settings
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,7 @@ class LaneCenteringInput:
   time_discontinuity: bool = False
   measured_curvature: float | None = None
   lateral_delay_s: float | None = None
+  accel_mps2: float | None = None  # wat: longitudinal accel for smoothing bypass
 
 
 @dataclass(frozen=True)
@@ -179,7 +189,8 @@ def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offs
   return target
 
 
-def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority: float, *, _paths=None, _single_target=None) -> float | None:
+def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority: float, *,
+                   _paths=None, _single_target=None, _error_filter=None) -> float | None:
   """Return a finite raw curvature correction, or None for unqualified model data."""
   speed = _finite_number(speed_mps)
   offset = _finite_number(offset_m)
@@ -234,6 +245,8 @@ def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority:
     error = target_y - model_y
     if not all(qualified) and _single_target is not None:
       error = clip_scalar(error, -SingleLineTracker.MAX_PATH_DISAGREEMENT, SingleLineTracker.MAX_PATH_DISAGREEMENT)
+    if _error_filter is not None:
+      error = _error_filter(error, lookahead)
     error_abs = abs(error)
     deadband = CENTER_ERROR_DEADBAND
     if not all(qualified) and _single_target is not None:
@@ -296,6 +309,8 @@ class LaneCenteringController:
     self._body_required = body_required
     self._damp_centered_highway = damp_centered_highway
     self._clearance_observation = None
+    self._smoothed_error = 0.0
+    self._smoothing_fast = 0.0
 
   def reset(self) -> None:
     self._correction = 0.0
@@ -305,6 +320,8 @@ class LaneCenteringController:
     self._command_history.clear()
     self._geometry_cache = None
     self._tracker.reset()
+    self._smoothed_error = 0.0
+    self._smoothing_fast = 0.0
 
   def _remember_command(self, curvature: float) -> None:
     source = self._clearance_observation
@@ -337,7 +354,35 @@ class LaneCenteringController:
     self._correction *= math.exp(-dt / RELEASE_TAU)
     if abs(self._correction) < 1e-12:
       self._correction = 0.0
+    # wat: decay smoothed error slower than output fade so brief lane-line blips don't erase it.
+    self._smoothed_error *= math.exp(-dt / _SMOOTHING_RELEASE_TAU)
+    if abs(self._smoothed_error) < 1e-12:
+      self._smoothed_error = 0.0
+    self._smoothing_fast = max(0.0, self._smoothing_fast - dt / _SMOOTHING_FAST_HOLD)
     return self._result(base, reason)
+
+  def _smooth_error(self, error: float, lookahead: float, speed: float, base: float, accel: float | None, dt: float) -> float:
+    # wat: low-pass error in curvature units before the deadband; bypass on large error, curves, or accel/braking.
+    if not math.isfinite(error):
+      return error
+    if accel is None:
+      accel_fast = 0.0
+    else:
+      checked_accel = _finite_number(accel)
+      accel_fast = float(np.interp(abs(checked_accel), _SMOOTHING_FAST_ACCEL, (0.0, 1.0))) if checked_accel is not None else 1.0
+    fast = max(
+      float(np.interp(abs(error), _SMOOTHING_FAST_ERROR, (0.0, 1.0))),
+      float(np.interp(abs(base) * speed * speed, _SMOOTHING_FAST_LAT_ACCEL, (0.0, 1.0))),
+      accel_fast,
+    )
+    self._smoothing_fast = max(fast, self._smoothing_fast - dt / _SMOOTHING_FAST_HOLD)
+    tau = (1.0 - self._smoothing_fast) * float(np.interp(speed, _SMOOTHING_SPEEDS, _SMOOTHING_TAUS))
+    scaled = error / (lookahead * lookahead)
+    if tau <= 1e-6:
+      self._smoothed_error = scaled
+    else:
+      self._smoothed_error += (scaled - self._smoothed_error) * (1.0 - math.exp(-dt / tau))
+    return self._smoothed_error * (lookahead * lookahead)
 
   def _tracking_correction(self, base: float, correction: float, measured: float, speed: float, delay: float, *,
                            damp_recovery: bool = False, base_path=None) -> float:
@@ -402,7 +447,8 @@ class LaneCenteringController:
         type(observation.model_valid) is not bool or type(observation.lateral_active) is not bool or
         type(observation.turn_signal_active) is not bool or type(observation.driver_override) is not bool or
         type(observation.time_discontinuity) is not bool or
-        type(settings.enabled) is not bool or type(settings.pause_on_signal) is not bool):
+        type(settings.enabled) is not bool or type(settings.pause_on_signal) is not bool or
+        type(settings.smoothing) is not bool):
       self.reset()
       return LaneCenteringResult(base, 0.0, 0, "invalid_input")
     if observation.time_discontinuity:
@@ -425,6 +471,9 @@ class LaneCenteringController:
     except (AttributeError, TypeError, ValueError):
       self.reset()
       return self._result(base, "invalid_model")
+    if not settings.smoothing:
+      self._smoothed_error = 0.0
+      self._smoothing_fast = 0.0
     if settings.pause_on_signal and observation.turn_signal_active:
       self._tracker.reset()
       return self._fade(base, dt, "signal_release")
@@ -444,8 +493,13 @@ class LaneCenteringController:
     else:
       self._geometry_cache = None
     tracked = self._tracker.target(observation.model, observation.model_sample_id, speed, dt, offset, revision=geometry)
+    error_filter = (
+      (lambda err, la: self._smooth_error(err, la, speed, base, observation.accel_mps2, dt))
+      if settings.smoothing else None
+    )
     raw = None if tracked.blocked else raw_correction(observation.model, speed, offset, authority,
-                                                     _paths=paths, _single_target=tracked.y)
+                                                     _paths=paths, _single_target=tracked.y,
+                                                     _error_filter=error_filter)
     if raw is None or not math.isfinite(raw):
       return self._fade(base, dt, "unqualified_model")
     target = clip_scalar(raw, -0.004, 0.004) * 0.30
@@ -467,7 +521,9 @@ class LaneCenteringController:
           acquire_error = max(CENTER_ERROR_DEADBAND, min(POSITION_ACQUIRE_ERROR, 2. * line_std))
           self._position_age = self._position_age + dt if abs(position_error) > acquire_error or self._position_trim != 0. else 0.
           error = math.copysign(max(0., abs(position_error) - CENTER_ERROR_DEADBAND), position_error)
-          unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y)
+          unattenuated_filter = (lambda _err, la: self._smoothed_error * (la * la)) if settings.smoothing else None
+          unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y,
+                                        _error_filter=unattenuated_filter)
           weight = 1. if unattenuated == 0. else abs(raw / unattenuated) if unattenuated is not None else 0.
           if weight == 0. or raw * error < 0. or raw * self._position_trim < 0.:
             self._position_trim = 0.

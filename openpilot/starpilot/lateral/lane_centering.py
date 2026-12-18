@@ -245,7 +245,7 @@ def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority:
     error = target_y - model_y
     if not all(qualified) and _single_target is not None:
       error = clip_scalar(error, -SingleLineTracker.MAX_PATH_DISAGREEMENT, SingleLineTracker.MAX_PATH_DISAGREEMENT)
-    if all(qualified) and _error_filter is not None:
+    if _error_filter is not None:
       error = _error_filter(error, lookahead)
     error_abs = abs(error)
     deadband = CENTER_ERROR_DEADBAND
@@ -491,14 +491,9 @@ class LaneCenteringController:
     if not settings.smoothing:
       self._smoothed_error = 0.0
       self._smoothing_fast = 0.0
-    elif self._tracker.side is not None:
-      self._smoothed_error *= math.exp(-dt / _SMOOTHING_RELEASE_TAU)
-      if abs(self._smoothed_error) < 1e-12:
-        self._smoothed_error = 0.0
-      self._smoothing_fast = max(0.0, self._smoothing_fast - dt / _SMOOTHING_FAST_HOLD)
     error_filter = (
       (lambda err, la: self._smooth_error(err, la, speed, base, observation.accel_mps2, dt))
-      if settings.smoothing and self._tracker.side is None else None
+      if settings.smoothing else None
     )
     raw = None if tracked.blocked else raw_correction(observation.model, speed, offset, authority,
                                                      _paths=paths, _single_target=tracked.y,
@@ -524,10 +519,7 @@ class LaneCenteringController:
           acquire_error = max(CENTER_ERROR_DEADBAND, min(POSITION_ACQUIRE_ERROR, 2. * line_std))
           self._position_age = self._position_age + dt if abs(position_error) > acquire_error or self._position_trim != 0. else 0.
           error = math.copysign(max(0., abs(position_error) - CENTER_ERROR_DEADBAND), position_error)
-          unattenuated_filter = (
-            (lambda _err, la: self._smoothed_error * (la * la))
-            if settings.smoothing and self._tracker.side is None else None
-          )
+          unattenuated_filter = (lambda _err, la: self._smoothed_error * (la * la)) if settings.smoothing else None
           unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y,
                                         _error_filter=unattenuated_filter)
           weight = 1. if unattenuated == 0. else abs(raw / unattenuated) if unattenuated is not None else 0.

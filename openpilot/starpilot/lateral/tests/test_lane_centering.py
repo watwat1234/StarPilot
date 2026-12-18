@@ -1614,28 +1614,24 @@ class TestWeaveDamping(unittest.TestCase):
     expected_scaled = (0.12 / (speed * speed)) * (1.0 - math.exp(-dt / tau))
     self.assertAlmostEqual(ctl._smoothed_error, expected_scaled, places=12)
 
-  def test_single_line_bypasses_smoothing_and_decays_state(self):
+  def test_single_line_clips_before_smoothing(self):
     ctl = LaneCenteringController()
-    ctl.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=True, sample_id=1))
-    before = ctl._smoothed_error
-    self.assertGreater(before, 0.0)
-    m = single(missing_right=True, line=-1.64, edge=10.)
+    # Seed two-line tracker with a normal 3.4 m lane, then drop the right line with a huge jump.
+    ctl.update(self._obs(0.0, speed=20.0, accel=0.0, smoothing=True, sample_id=1))
+    m = single(missing_right=True, line=-0.5, edge=10.)
     m.laneLineStds[1] = 0.02
     settings = LaneCenteringSettings(enabled=True, offset_m=0.0, e2e_authority=0.0,
                                      pause_on_signal=True, strength=1.0, smoothing=True)
     obs = LaneCenteringInput(
       model=m, model_sample_id=2, model_valid=True, base_curvature=0.0, speed_mps=20.0,
-      mode=ControlMode.COMBINED, lateral_active=True, settings=settings, elapsed_seconds=0.1,
-      accel_mps2=0.0,
+      mode=ControlMode.COMBINED, lateral_active=True, settings=settings, elapsed_seconds=0.01,
+      accel_mps2=2.5,
     )
-    ctl_raw = LaneCenteringController()
-    ctl_raw.update(self._obs(0.12, speed=20.0, accel=2.5, smoothing=False, sample_id=1))
-    r_smooth = ctl.update(obs)
-    r_raw = ctl_raw.update(replace(obs, settings=replace(settings, smoothing=False)))
-    # Single-line mode bypasses two-line smoothing and decays held smoothed error.
-    self.assertAlmostEqual(ctl._smoothed_error, before * math.exp(-0.1), places=12)
-    self.assertEqual(r_smooth.reason, 'qualified')
-    self.assertEqual(r_smooth.reason, r_raw.reason)
+    res = ctl.update(obs)
+    self.assertEqual(res.reason, 'qualified')
+    # Single-line clip runs before smoothing so smoothed error cannot exceed MAX_PATH_DISAGREEMENT / la^2.
+    max_scaled = ctl._tracker.MAX_PATH_DISAGREEMENT / (20.0 * 20.0)
+    self.assertLessEqual(abs(ctl._smoothed_error), max_scaled + 1e-12)
 
   def test_smoothing_false_clears_state_and_rejects_non_bool(self):
     ctl = LaneCenteringController()

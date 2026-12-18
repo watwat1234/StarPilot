@@ -162,7 +162,7 @@ class LaneRuntimeTests(unittest.TestCase):
         controls = Controls()
         m = model(left=-1.8, right=1.8, path=path_y)
         with mock.patch(f'{__name__}.model', return_value=m):
-          for tick in range(100):
+          for tick in range(250):  # wat: allow weave-damping tau to cross 0.04 m deadband
             feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
             controls.state_control()
         assert controls.last_lane_centering_result is not None
@@ -230,11 +230,14 @@ class LaneRuntimeTests(unittest.TestCase):
       self.assertFalse(host.inputs_need_refresh(frame, now_ns=now))
 
   def test_single_line_recovers_between_brief_refusals_without_retaining_output(self):
+    from dataclasses import replace
     from openpilot.starpilot.lateral.tests.test_lane_centering import single
     for missing_right, sign in ((True, 1), (False, -1)):
       with self.subTest(missing_right=missing_right), OpenpilotPrefix(), \
            mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
-           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'), \
+           mock.patch('openpilot.starpilot.lateral.lane_runtime.read_settings',  # wat: 0.11 s recovery tests unsmoothed tracker
+                      side_effect=lambda p, _r=read_settings: replace(_r(p), smoothing=False)):
         params = Params()
         publish_corolla_params(params)
         params.put_bool('LaneCentering', True, block=True)
@@ -271,7 +274,7 @@ class LaneRuntimeTests(unittest.TestCase):
         m = single(missing_right=missing_right, line=-1.64, edge=10.)
         m.laneLineStds[1 if missing_right else 2] = .02
         with mock.patch(f'{__name__}.model', return_value=m):
-          for tick in range(100):
+          for tick in range(250):  # wat: allow weave-damping tau to cross 0.04 m deadband
             feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
             controls.state_control()
         self.assertGreater(sign * controls.lane_centering_applied, 0.)

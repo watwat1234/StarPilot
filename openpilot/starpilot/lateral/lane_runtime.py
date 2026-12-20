@@ -37,7 +37,7 @@ def read_settings(params) -> LaneCenteringSettings:
       raise ValueError('Invalid lane strength')
     if not math.isfinite(offset) or not -0.3 <= offset <= 0.3 or not math.isfinite(authority) or not 0 <= authority <= 1:
       raise ValueError('Invalid lane tuning')
-    return LaneCenteringSettings(enabled, offset, authority, pause, strength)
+    return LaneCenteringSettings(enabled, offset, authority, pause, strength, smoothing=True)  # wat: always-on weave damping
   except (OSError, ValueError):
     return LaneCenteringSettings()
 

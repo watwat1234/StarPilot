@@ -96,6 +96,14 @@ their own rebuilt binaries: with a `prebuilt` file in the repo the device runs t
 conflicts in those paths, take upstream's side. Whether a 7.0 car branch needs its own rebuilt firmware is decided in
 that car's plan.
 
+## Closing out worktrees and branches
+
+- **Closed worktrees:** remove the worktree directory once it is clean and the work is closed out.
+- **Trial (`test/*`) branches:** delete local and remote `test/*` branches when closed out, as long as no work is
+  lost (changes are landed on the target branch or preserved on the working branch).
+- **Working branches (`feature/*`, `fix/*`, `tune/*`, `experiment/*`, `wat-7-<car>-<class>-*`, etc.):** never
+  delete unless explicitly asked for by the user.
+
 ## Shared with 6.x
 
 Merge-message, backup-tag, worktree naming (directory = branch with `/` -> `-`) and car-work naming

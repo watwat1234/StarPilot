@@ -1644,6 +1644,16 @@ class TestWeaveDamping(unittest.TestCase):
                            smoothing=True, sample_id=i + 1)
       ctl_trim.update(replace(base_obs, settings=replace(base_obs.settings, e2e_authority=0.5)))
     self.assertGreater(ctl_trim._position_trim, 0.0)
+    # Place smoothed error inside the deadband while keeping _position_trim > 0, then feed an
+    # instantaneous error above the deadband (0.14 m): unattenuated_filter must keep the probe
+    # smoothed (unattenuated == 0 -> weight == 1) so _position_trim is preserved instead of reset.
+    ctl_trim._smoothed_error = 0.02 / (13.4 * 13.4)
+    trim_before = ctl_trim._position_trim
+    probe_obs = self._obs(0.14, speed=13.4, accel=0.0, measured=ctl_trim._correction, delay=0.1, dt=0.01,
+                          smoothing=True, sample_id=401)
+    ctl_trim.update(replace(probe_obs, settings=replace(probe_obs.settings, e2e_authority=0.5)))
+    self.assertLess(ctl_trim._smoothed_error * (13.4 * 13.4), 0.04)
+    self.assertGreater(ctl_trim._position_trim, trim_before * 0.5)
 
   def test_single_line_clips_before_smoothing(self):
     ctl = LaneCenteringController()
@@ -1670,6 +1680,14 @@ class TestWeaveDamping(unittest.TestCase):
     ctl.update(self._obs(0.12, accel=2.5, smoothing=True, sample_id=1))
     self.assertNotEqual(ctl._smoothed_error, 0.0)
     ctl.update(self._obs(0.12, accel=0.0, smoothing=False, sample_id=2))
+    self.assertEqual(ctl._smoothed_error, 0.0)
+    self.assertEqual(ctl._smoothing_fast, 0.0)
+    # Clearing runs before signal_release so turning smoothing off during a blinker zeroes immediately.
+    ctl.update(self._obs(0.12, accel=2.5, smoothing=True, sample_id=3))
+    self.assertNotEqual(ctl._smoothed_error, 0.0)
+    self.assertGreater(ctl._smoothing_fast, 0.0)
+    res_sig = ctl.update(self._obs(0.12, accel=0.0, turn_signal=True, smoothing=False, sample_id=4))
+    self.assertEqual(res_sig.reason, "signal_release")
     self.assertEqual(ctl._smoothed_error, 0.0)
     self.assertEqual(ctl._smoothing_fast, 0.0)
     bad_settings = LaneCenteringSettings(enabled=True, smoothing=1)  # type: ignore[arg-type]

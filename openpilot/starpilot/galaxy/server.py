@@ -34,6 +34,7 @@ from openpilot.starpilot.galaxy.drive_history import DriveHistory, DriveHistoryU
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner
 from openpilot.starpilot.galaxy.recording_media import RecordingMedia, RecordingMediaUnavailable
 from openpilot.starpilot.galaxy.route_playback import RoutePlayback, serve as serve_playback  # wat: whole-route player
+from openpilot.starpilot.system.preserved_routes import preserved_storage  # wat: whole-route preserve
 from openpilot.starpilot.galaxy.recording_http import camera_video, send_recording
 from openpilot.starpilot.galaxy.replay_http import ReplayHTTP, ReplayHTTPError
 from openpilot.starpilot.galaxy.route_inventory import CatalogError
@@ -1417,6 +1418,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         try:
           with recordings_lock:
             result = recording_library.describe(history.snapshot())
+            result['preservedStorage'] = preserved_storage(history.root)  # wat: whole-route preserve
             dongle, dates, device_ids = None, {}, {}
             try:
               from openpilot.common.params import Params

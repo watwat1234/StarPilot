@@ -9,7 +9,7 @@ import { RouteWorkspace } from "./route-workspace.js"
 import { ReplayExportClient } from "./replay-export.js"
 import { replayableSegment } from "./replay.js"
 import { markRaw, shallowReactive } from "../vendor/vue/vue.esm-browser.js"
-import { validLocalHistory, hasVideo, routeMatchesSearch, routeDate, formatDuration } from "./recording-data.js"
+import { validLocalHistory, hasVideo, routeMatchesSearch, routeDate, formatDuration, formatBytes } from "./recording-data.js"
 export * from "./recording-data.js"
 
 export class LocalHistoryFeed extends SnapshotFeed {
@@ -31,6 +31,8 @@ export const LocalRecordingsPage = {
     selectedRouteId() { const id = this.routePath.startsWith("/recordings/") ? this.routePath.slice(12) : null; return id },
     selectedSummary() { return this.data?.routes.find(route => route.routeId === this.selectedRouteId) || null },
     stats() { const routes = this.data?.routes || []; return { count: routes.length, minutes: routes.reduce((sum, route) => sum + route.segmentCount, 0), preserved: routes.filter(route => route.preserved).length } },
+    // wat: whole-route preserve
+    preservedStorage() { const value = this.data?.preservedStorage; return value?.routes > 0 ? value : null },
     routeCards() {
       const ordered = (this.data?.routes || []).slice().sort((a, b) => {
         if (["longest", "shortest"].includes(this.sortOrder)) return (b.segmentCount - a.segmentCount) * (this.sortOrder === "shortest" ? -1 : 1)
@@ -64,7 +66,7 @@ export const LocalRecordingsPage = {
   },
   methods: {
     openExports() { if (bluetoothConnection()) this.exports.close(); else this.exports.open() },
-    hasVideo, replayableSegment, formatDuration,
+    hasVideo, replayableSegment, formatDuration, formatBytes,
     openRoute(route, view = "footage") {
       this.entryMode = view
       this.lastRouteId = route.routeId
@@ -95,6 +97,7 @@ export const LocalRecordingsPage = {
               <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="longest">Longest duration</option><option value="shortest">Shortest duration</option>
             </GalaxySelect>
             <div class="gx-recordings__tabs gx-tabs" aria-label="Filter routes"><button class="gx-btn gx-btn--tonal" :aria-pressed="!preservedOnly" @click="preservedOnly=false">All</button><button class="gx-btn gx-btn--tonal" :aria-pressed="preservedOnly" @click="preservedOnly=true">Preserved · {{ stats.preserved }}</button></div>
+            <p v-if="preservedOnly && preservedStorage" class="gx-note">Preserved: {{ preservedStorage.routes }} {{ preservedStorage.routes === 1 ? 'route' : 'routes' }} · {{ formatBytes(preservedStorage.bytes) }} · {{ Math.round(preservedStorage.percent) }}% of storage</p>
           </div>
         </section>
         <GxState v-if="status === 'loading'" loading>Finding local drives…</GxState><GxNotice tone="danger" v-if="status === 'unavailable'">{{ error }}</GxNotice>
@@ -102,6 +105,7 @@ export const LocalRecordingsPage = {
           <GxNotice v-if="data.listLimited === true" tone="warn">Showing your newest drives. This list holds up to 100 drives or 512 minutes of driving, so older drives on the device aren't shown.</GxNotice>
           <GxNotice v-else-if="data.scanIncomplete" tone="warn">This scan was incomplete. More local segments may exist.</GxNotice>
           <GxNotice v-if="data.legacyRecordingsPresent === true" tone="info">Older StarPilot recordings also use device storage. Eligible recordings from the previous installation are included in automatic cleanup when space is low.</GxNotice>
+          <GxNotice v-if="preservedStorage && preservedStorage.percent >= preservedStorage.warnPercent" tone="warn">Preserved routes use {{ Math.round(preservedStorage.percent) }}% of storage. New drives may be deleted sooner. Unpreserve routes you've copied off.</GxNotice>
           <section class="gx-card gx-recordings__list">
             <p v-if="!routeCards.length" class="gx-recordings__empty">{{ data.routes.length ? 'No drives match your filters.' : 'No saved drives found on this device.' }}</p>
             <article v-for="route in routeCards" :key="route.routeId" class="gx-recordings__row" :class="{'gx-recordings__row--preserved': route.preserved}">

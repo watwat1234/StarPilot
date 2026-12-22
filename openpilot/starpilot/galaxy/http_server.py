@@ -145,6 +145,9 @@ class _LocalHTTPServer(ThreadingHTTPServer):
       media = getattr(self, 'recording_media_source', None)
       if media is not None:
         media.stop_child()
+      playback = getattr(self, 'route_playback_source', None)  # wat: whole-route player
+      if playback is not None:
+        playback.stop_child()
       super().server_close()
       return
     # Always close every owned source, even if another cleanup raises. The
@@ -158,7 +161,7 @@ class _LocalHTTPServer(ThreadingHTTPServer):
                    'bluetooth_authority', 'bluetooth_source', 'model_manager_source', 'model_authority', 'layout_authority', 'favorites_source',
                    'sound_authority', 'sound_source', 'software_operations_source', 'drive_stats_authority', 'drive_stats_source',
                    'pairing_authority', 'evidence_source', 'device_state_source', 'navigation_source', 'drive_physical_source', 'notification_source',
-                   'starport_setup_source'):
+                   'starport_setup_source', 'route_playback_source'):  # wat: whole-route player
         close = getattr(getattr(self, name, None), 'close', None)
         if callable(close):
           cleanup.callback(close)

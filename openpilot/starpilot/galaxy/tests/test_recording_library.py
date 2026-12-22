@@ -73,7 +73,7 @@ class RecordingLibraryTest(unittest.TestCase):
     self.library.action({'action': 'rename', 'routeId': ROUTE, 'name': 'Recovered drive'}, permitted=lambda: True)
     self.assertEqual(os.getxattr(self.segment, 'user.galaxy.name'), b'Recovered drive')
     self.library.action({'action': 'preserve', 'routeId': ROUTE, 'preserved': True}, permitted=lambda: True)
-    self.assertEqual(os.getxattr(self.segment, 'user.preserve'), b'1')
+    self.assertEqual(os.getxattr(self.segment, 'user.sp_preserve_route'), b'1')
     self.library.action({'action': 'delete', 'routeId': ROUTE, 'confirmed': True}, permitted=lambda: True)
     self.assertFalse(self.segment.exists())
 
@@ -99,7 +99,7 @@ class RecordingLibraryTest(unittest.TestCase):
     self.library.action({'action': 'rename', 'routeId': ROUTE, 'name': 'Long drive'}, permitted=lambda: True)
     self.assertEqual(os.getxattr(self.root / f'{ROUTE}--69', 'user.galaxy.name'), b'Long drive')
     self.library.action({'action': 'preserve', 'routeId': ROUTE, 'preserved': True}, permitted=lambda: True)
-    self.assertEqual(os.getxattr(self.root / f'{ROUTE}--69', 'user.preserve'), b'1')
+    self.assertEqual(os.getxattr(self.root / f'{ROUTE}--69', 'user.sp_preserve_route'), b'1')
 
   def test_empty_only_tail_does_not_block_route_management(self):
     tail = self.root / f'{ROUTE}--1'
@@ -111,7 +111,7 @@ class RecordingLibraryTest(unittest.TestCase):
     self.library.action({'action': 'rename', 'routeId': ROUTE, 'name': 'Recovered drive'}, permitted=lambda: True)
     self.assertEqual(os.getxattr(tail, 'user.galaxy.name'), b'Recovered drive')
     self.library.action({'action': 'preserve', 'routeId': ROUTE, 'preserved': True}, permitted=lambda: True)
-    self.assertEqual(os.getxattr(tail, 'user.preserve'), b'1')
+    self.assertEqual(os.getxattr(tail, 'user.sp_preserve_route'), b'1')
     self.library.action({'action': 'delete', 'routeId': ROUTE, 'confirmed': True}, permitted=lambda: True)
     self.assertFalse(self.segment.exists())
     self.assertFalse(tail.exists())
@@ -139,7 +139,7 @@ class RecordingLibraryTest(unittest.TestCase):
     self.assertEqual(route['displayName'], 'Trip to the beach')
     self.assertTrue(route['preserved'])
     self.assertEqual(route['segments'][0]['logFiles'], ['rlog.zst'])
-    self.assertEqual(os.getxattr(self.segment, 'user.preserve'), b'1')
+    self.assertEqual(os.getxattr(self.segment, 'user.sp_preserve_route'), b'1')
     with self.assertRaises(ValueError):
       self.library.action({'action': 'delete', 'routeId': ROUTE, 'confirmed': False}, permitted=lambda: True)
     self.library.action({'action': 'delete', 'routeId': ROUTE, 'confirmed': True}, permitted=lambda: True)
@@ -177,6 +177,29 @@ class RecordingLibraryTest(unittest.TestCase):
     self.assertEqual(result['deleted'], 1)
     self.assertTrue(self.segment.exists())
     self.assertFalse(other.exists())
+    self.library.action({'action': 'delete-all', 'confirmed': True, 'includePreserved': True}, permitted=lambda: True)
+    self.assertFalse(self.segment.exists())
+
+  def test_preserve_has_no_route_limit_and_leaves_bookmarks_alone(self):
+    names = [f'{number:08x}--abcdef1234' for number in range(0x100, 0x107)]
+    for name in names:
+      (self.root / f'{name}--0').mkdir()
+      (self.root / f'{name}--0' / 'rlog.zst').write_bytes(b'log')
+      os.setxattr(self.root / f'{name}--0', 'user.preserve', b'1')
+    for name in names:
+      self.library.action({'action': 'preserve', 'routeId': name, 'preserved': True}, permitted=lambda: True)
+    routes = {route['routeId']: route for route in self.library.describe(self.history.snapshot())['routes']}
+    self.assertTrue(all(routes[name]['preserved'] for name in names))
+    self.library.action({'action': 'preserve', 'routeId': names[0], 'preserved': False}, permitted=lambda: True)
+    route = next(r for r in self.library.describe(self.history.snapshot())['routes'] if r['routeId'] == names[0])
+    self.assertFalse(route['preserved'])
+    self.assertTrue(route['bookmarked'])
+
+  def test_bulk_delete_keeps_a_bookmarked_route_that_is_not_preserved(self):
+    os.setxattr(self.segment, 'user.preserve', b'1')
+    self.assertFalse(self.library.describe(self.history.snapshot())['routes'][0]['preserved'])
+    self.library.action({'action': 'delete-all', 'confirmed': True, 'includePreserved': False}, permitted=lambda: True)
+    self.assertTrue(self.segment.exists())
     self.library.action({'action': 'delete-all', 'confirmed': True, 'includePreserved': True}, permitted=lambda: True)
     self.assertFalse(self.segment.exists())
 
@@ -227,6 +250,7 @@ class RecordingLibraryTest(unittest.TestCase):
       status, body, _ = request('/api/recordings/local', cookie=cookie)
       self.assertEqual(status, 200)
       self.assertEqual(json.loads(body)['routes'][0]['displayName'], 'Vacation')
+      self.assertEqual(json.loads(body)['preservedStorage']['routes'], 0)
       status, body, _ = request(f'/api/recordings/detail?routeId={ROUTE}', cookie=cookie)
       self.assertEqual(status, 200)
       detail = json.loads(body)['route']

@@ -14,6 +14,7 @@ openpilot/selfdrive/assets/emoji.npz -text
 *.wav -text
 openpilot/common/timezone_grid.bin -text
 openpilot/starpilot/galaxy/web/vendor/vue/vue.esm-browser.js -text
+openpilot/starpilot/galaxy/web/vendor/hls.js/hls.light-1.7.3.min.js -text
 *.apk -text
 openpilot/starpilot/galaxy/bin/hev-socks5-tunnel_linux_arm64 -text
 openpilot/starpilot/galaxy/bin/hostapd_linux_arm64 -text

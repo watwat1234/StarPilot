@@ -59,6 +59,14 @@ for (const connectUrl of [`https://example.com/abcdef0123456789/${current}`, `${
 assert.equal(connectRouteUrl({ ...connected, routeId: `0000000000000000|${current}` }), null)
 const cards = LocalRecordingsPage.computed.routeCards.call({ query: "", data: { routes: [connected] } })
 assert.equal(cards[0].routeId, current)
+// wat: whole-route preserve
+const stored = { routes: 1, bytes: 4e8, percent: 43.6, warnPercent: 40 }
+const { preservedStorage } = LocalRecordingsPage.computed
+assert.equal(preservedStorage.call({ data: { preservedStorage: stored } }), stored)
+assert.equal(preservedStorage.call({ data: { preservedStorage: { ...stored, routes: 0 } } }), null)
+assert.equal(preservedStorage.call({ data: { preservedStorage: null } }), null)
+assert.equal(preservedStorage.call({ data: null }), null)
+assert.match(LocalRecordingsPage.template, /v-if="preservedStorage && preservedStorage\.percent >= preservedStorage\.warnPercent"/)
 const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8')
 assert.match(app, /<LocalRecordingsPage v-else-if="isActive\('\/recordings'\) && authState.localAccess"/)
 assert.match(app, /<div class="gx-nav-section"><div class="gx-nav-section__title">Routes<\/div><button[^>]*@click="goFromMenu\('\/recordings'\)"/)

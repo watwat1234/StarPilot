@@ -111,7 +111,9 @@ class ReplayHTTPTest(unittest.TestCase):
                  '/api/recordings/local', '/api/recordings/segment-summary?segmentName=00000042--abcdef1234--0',
                  '/api/recordings/logs/00000042--abcdef1234', '/api/recordings/files/00000042--abcdef1234--0/rlog.zst',
                  '/api/recordings/media/00000042--abcdef1234--0',
-                 '/api/recordings/route/00000042--abcdef1234/fcamera'):
+                 '/api/recordings/route/00000042--abcdef1234/fcamera',
+                 '/api/recordings/playback/00000042--abcdef1234/qcamera.m3u8',  # wat: whole-route player
+                 '/api/recordings/playback/segment/00000042--abcdef1234--0/qcamera/qcamera.ts'):
       with self.subTest(path=path):
         status, body, _ = self.request(path, cookie=cookie, local=False)
         self.assertEqual(status, 403)

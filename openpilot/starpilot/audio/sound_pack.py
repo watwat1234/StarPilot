@@ -225,15 +225,18 @@ def cleanup_removed_packs(root: Path = PACK_ROOT, *, parked, downloaded: str | N
 def read_wav(path: Path) -> np.ndarray:
   if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_WAV_BYTES:
     raise ValueError("invalid WAV file")
-  with wave.open(str(path), "rb") as source:
-    frames = source.getnframes()
-    if (source.getnchannels(), source.getsampwidth(), source.getframerate(), source.getcomptype()) != (1, 2, 48000, "NONE"):
-      raise ValueError("invalid WAV format")
-    if not 0 < frames <= 48000 * 30:
-      raise ValueError("invalid WAV duration")
-    raw = source.readframes(frames)
-    if len(raw) != frames * 2:
-      raise ValueError("truncated WAV")
+  try:
+    with wave.open(str(path), "rb") as source:
+      frames = source.getnframes()
+      if (source.getnchannels(), source.getsampwidth(), source.getframerate(), source.getcomptype()) != (1, 2, 48000, "NONE"):
+        raise ValueError("invalid WAV format")
+      if not 0 < frames <= 48000 * 30:
+        raise ValueError("invalid WAV duration")
+      raw = source.readframes(frames)
+      if len(raw) != frames * 2:
+        raise ValueError("truncated WAV")
+  except RuntimeError as error:  # wave raises this for a corrupt chunk size
+    raise ValueError("corrupt WAV") from error
   result = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / (2**16/2)
   result.flags.writeable = False
   return result

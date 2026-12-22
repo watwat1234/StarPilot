@@ -10,7 +10,7 @@ import pytest
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui import soundd
-from openpilot.starpilot.audio import departure_sound
+from openpilot.starpilot.audio import departure_sound, sound_pack
 from openpilot.starpilot.audio.alert_volume import AUTO
 from openpilot.starpilot.audio.departure_alert import ALERT_TYPES
 from openpilot.starpilot.audio.departure_sound import AUTO_GAIN, DEPARTURE_SOUND
@@ -71,6 +71,7 @@ def test_departure_alerts_play_own_chime_once(daemon, alert_type):
 
 @pytest.mark.parametrize('sound,alert_type', [
   (AudibleAlert.prompt, 'laneChangeBlocked/warning'), (AudibleAlert.prompt, ''),
+  (AudibleAlert.promptRepeat, ALERT_TYPES[0]),
   (AudibleAlert.warningImmediate, ALERT_TYPES[0]), (AudibleAlert.none, ALERT_TYPES[1])])
 def test_other_alerts_are_unchanged(daemon, sound, alert_type):
   daemon.get_audible_alert(State(sound, alert_type))
@@ -115,7 +116,12 @@ def test_internal_key_is_safe_for_the_native_mixer():
   assert len(soundd.sound_list) <= 16
 
 
-@pytest.mark.parametrize('damaged', [None, b'', b'version https://git-lfs.github.com/spec/v1\n', b'RIFF\x00\x00'])
+STOCK_CHIME = Path(soundd.__file__).resolve().parents[1] / 'assets/sounds/departure.wav'
+CORRUPT_CHUNK = STOCK_CHIME.read_bytes()[:16] + (0x10000010).to_bytes(4, 'little') + STOCK_CHIME.read_bytes()[20:]
+
+
+@pytest.mark.parametrize('damaged', [None, b'', b'version https://git-lfs.github.com/spec/v1\n', b'RIFF\x00\x00', CORRUPT_CHUNK],
+                         ids=['missing', 'empty', 'lfs_pointer', 'truncated', 'corrupt_chunk'])
 def test_bad_chime_file_uses_prompt_and_keeps_critical_alerts(tmp_path, damaged):
   shutil.copytree(Path(soundd.__file__).resolve().parents[1] / 'assets', tmp_path / 'assets',
                   ignore=lambda _path, names: [name for name in names if not name.startswith('sounds') and not name.endswith('.wav')])
@@ -128,3 +134,34 @@ def test_bad_chime_file_uses_prompt_and_keeps_critical_alerts(tmp_path, damaged)
   assert daemon.loaded_sounds[DEPARTURE_SOUND] is daemon.loaded_sounds[AudibleAlert.prompt]
   daemon.update_alert(AudibleAlert.warningImmediate)
   assert np.any(daemon.get_sound_data(4096))
+
+
+def test_unreadable_chime_uses_prompt(tmp_path):
+  def read(path):
+    if path.name == 'departure.wav':
+      raise PermissionError(path)
+    return read_wav(path)
+  read_wav = sound_pack.read_wav
+  with patch.object(sound_pack, 'read_wav', read):
+    daemon = soundd.Soundd(Params(str(tmp_path / 'params')), pack_root=tmp_path / 'packs')
+  assert daemon.loaded_sounds[DEPARTURE_SOUND] is daemon.loaded_sounds[AudibleAlert.prompt]
+
+
+def test_only_the_chime_has_a_fallback():
+  assert sound_pack.FALLBACK_FILES == {'departure.wav': 'warning.wav'}
+
+
+@pytest.mark.parametrize('kind', ['valid', 'corrupt', 'absent'])
+def test_custom_pack_chime(tmp_path, kind):
+  stock = sound_pack.read_wav(STOCK_CHIME)
+  pack = tmp_path / 'packs/custom/sounds'
+  pack.mkdir(parents=True)
+  if kind == 'valid':
+    shutil.copyfile(STOCK_CHIME.with_name('engage.wav'), pack / 'departure.wav')
+  elif kind == 'corrupt':
+    (pack / 'departure.wav').write_bytes(CORRUPT_CHUNK)
+  params = Params(str(tmp_path / 'params'))
+  params.put('SoundPack', 'custom', block=True)
+  daemon = soundd.Soundd(params, pack_root=tmp_path / 'packs')
+  expected = sound_pack.read_wav(STOCK_CHIME.with_name('engage.wav')) if kind == 'valid' else stock
+  np.testing.assert_array_equal(daemon.loaded_sounds[DEPARTURE_SOUND], expected)

@@ -250,6 +250,7 @@ class RecordingLibraryTest(unittest.TestCase):
       status, body, _ = request('/api/recordings/local', cookie=cookie)
       self.assertEqual(status, 200)
       self.assertEqual(json.loads(body)['routes'][0]['displayName'], 'Vacation')
+      self.assertEqual(json.loads(body)['preservedStorage']['routes'], 0)
       status, body, _ = request(f'/api/recordings/detail?routeId={ROUTE}', cookie=cookie)
       self.assertEqual(status, 200)
       detail = json.loads(body)['route']

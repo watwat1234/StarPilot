@@ -227,7 +227,50 @@ try {
   await flush(); await flush()
   assert.equal(revoked, 1)
 
-  // Speeds outside the list (the browser's own menu) step to the neighbours.
+  // hls.js: one recovery from a media error, which goes on playing at the same point; then quick video, or an error.
+  class FakeHls {
+    static Events = { ERROR: 'error' }
+    static ErrorTypes = { MEDIA_ERROR: 'media' }
+    constructor(config) { this.config = config; this.calls = [] }
+    on(_event, handler) { this.report = data => handler('error', data) }
+    loadSource(url) { this.calls.push(url) }
+    attachMedia(element) { assert.equal(element, video) }
+    recoverMediaError() { this.calls.push('recover'); video.paused = true }
+    destroy() { this.calls.push('destroy') }
+  }
+  const mediaError = { fatal: true, type: 'media' }
+  const attachFake = async camera => {
+    status = 200
+    change(camera)
+    await flush(); await flush()
+    arrive()
+    player.attachHls(FakeHls, 'list.m3u8', 60)
+    player.events.length = 0
+    return player.hls
+  }
+  let hls = await attachFake('fcamera')
+  assert.deepEqual(hls.config, { startPosition: 60, enableWorker: false }, "Galaxy's content policy has no worker-src")
+  video.paused = false
+  hls.report({ ...mediaError, fatal: false })
+  assert.deepEqual(hls.calls, ['list.m3u8'])
+  hls.report(mediaError)
+  assert.deepEqual(hls.calls, ['list.m3u8', 'recover'])
+  assert.equal(video.paused, false, 'recovery goes on playing')
+  hls.report(mediaError)
+  assert.deepEqual(hls.calls, ['list.m3u8', 'recover', 'destroy'])
+  assert.deepEqual(player.events, [['camera', 'qcamera']])
+  hls = await attachFake('qcamera')
+  video.pause()
+  hls.report(mediaError)
+  assert.equal(video.paused, true, 'recovery does not start a paused video')
+  hls.report({ fatal: true, type: 'network', response: { code: 503 } })
+  assert.match(player.error, /Could not play/)
+  hls = await attachFake('ecamera')
+  RoutePlayer.beforeUnmount.call(player)
+  assert.equal(hls.calls.at(-1), 'destroy')
+  assert.equal(player.hls, null)
+
+  // Speeds outside the list (the browser's own menu) step to the nearest listed one.
   player.rate = 1.5
   player.stepRate(1)
   assert.equal(player.rate, 2)

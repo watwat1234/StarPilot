@@ -243,6 +243,7 @@ class RoutePlayback:
     self._remuxes = _Jobs('route-remux', MAX_QUEUED_REMUXES)
     self._parses = _Jobs('route-timeline', MAX_QUEUED_PARSES)
     self._durations: dict[Path, float] = {}
+    self._probing = threading.Lock()
 
   def stop_child(self) -> None:
     self._children.close()
@@ -258,7 +259,15 @@ class RoutePlayback:
     # Not the change time: setting an attribute (an upload mark, a preserved route) moves it without touching the data.
     _, inode, size, mtime_ns, _ = source.identity
     key = f'{version}|{source.root}|{source.name}|{source.source_name}|{inode}|{size}|{mtime_ns}'
-    return cache / hashlib.sha256(key.encode()).hexdigest()[:32]
+    return cache / f'{source.name}~{source.source_name}~{hashlib.sha256(key.encode()).hexdigest()[:32]}'
+
+  def forget_deleted(self) -> None:
+    """Drop the entries of recordings that are gone, so deleted footage doesn't live on in the cache."""
+    for cache in (self.video_cache, self.timeline_cache):
+      for entry in list(cache.glob('*~*~*')):
+        segment, source_name, _ = entry.name.split('~')
+        if not (self.root / segment / source_name).exists():
+          shutil.rmtree(entry, ignore_errors=True)
 
   def _segments(self, route: str) -> list[dict]:
     """The route's segments in order; one still recording has no files."""
@@ -274,21 +283,27 @@ class RoutePlayback:
     except RecordingMediaUnavailable:
       return SEGMENT_SECONDS
     try:
-      key = self._entry(Path(), source)
+      return self._probe(source)
+    finally:
+      source.close()
+
+  def _probe(self, source: VerifiedRecording) -> float:
+    key = self._entry(Path(), source)
+    with self._probing:  # one at a time; the others then find its answer
       if key not in self._durations:
-        result = subprocess.run([str(_ffmpeg_binary().with_name('ffprobe')), '-v', 'error', '-f', 'mpegts',
-                                 '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1',
-                                 _descriptor(source)], capture_output=True, text=True, check=True,
-                                timeout=FFPROBE_TIMEOUT_SECONDS, pass_fds=(source.source_fd,))
-        seconds = float(result.stdout)
+        seconds = SEGMENT_SECONDS
+        try:
+          result = subprocess.run(['nice', '-n', '19', str(_ffmpeg_binary().with_name('ffprobe')), '-v', 'error', '-f', 'mpegts',
+                                   '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1',
+                                   _descriptor(source)], capture_output=True, text=True, check=True,
+                                  timeout=FFPROBE_TIMEOUT_SECONDS, pass_fds=(source.source_fd,))
+          seconds = float(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+          pass  # kept as a full minute, so a damaged file is not probed on every request
         if len(self._durations) > 256:
           self._durations.clear()
         self._durations[key] = seconds if math.isfinite(seconds) and seconds > 0 else SEGMENT_SECONDS
       return self._durations[key]
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-      return SEGMENT_SECONDS
-    finally:
-      source.close()
 
   def route_segments(self, route: str, camera: str) -> list[tuple[str, float]]:
     """[(segment name, seconds)] of the camera's playlist. The timeline uses it too, so its offsets are the video's."""
@@ -315,6 +330,9 @@ class RoutePlayback:
       entry = self._entry(self.video_cache, source)
       if not (_is_video(entry) and _touched(entry)):
         self._remuxes.run(entry, REMUX_WAIT_SECONDS, lambda: self._remux(segment, camera, entry))
+        # Opened again: an upload mark set during the wait makes the first one look changed.
+        source.close()
+        source = VerifiedRecording(self.root, segment, camera)
       try:
         return MediaLease(source, os.open(entry / part, FILE_FLAGS))
       except FileNotFoundError:
@@ -322,6 +340,13 @@ class RoutePlayback:
     except BaseException:
       source.close()
       raise
+
+  def _unchanged(self, segment: str, camera: str, entry: Path) -> bool:
+    source = VerifiedRecording(self.root, segment, camera)
+    try:
+      return self._entry(self.video_cache, source) == entry
+    finally:
+      source.close()
 
   def _remux(self, segment: str, camera: str, entry: Path) -> None:
     if _is_video(entry):
@@ -344,7 +369,7 @@ class RoutePlayback:
         '-f', 'hevc', '-r', '20', '-i', _descriptor(source), '-map', '0:v:0', '-c:v', 'copy',
         '-tag:v', 'hvc1', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', '-y', str(joined),
       ], REMUX_TIMEOUT_SECONDS, pass_fds=(source.source_fd,))
-      if status != 0 or not source.current():
+      if status != 0 or not self._unchanged(segment, camera, entry):
         raise RecordingMediaUnavailable('Camera recording could not be prepared')
       _split_fmp4(joined, temp)
       joined.unlink()

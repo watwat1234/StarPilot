@@ -2010,6 +2010,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           with recordings_lock:
             result = recording_library.action(payload, permitted=lambda: self.settings_session() == identity and parked(),
                                               before_delete=lambda route_id: replay_api.clear_route(self, identity, route_id))
+            local_playback().forget_deleted()  # wat: whole-route player
         except ReplayHTTPError as error:
           self.json(error.status, {'error': error.message})
         except ValueError as error:
@@ -2456,6 +2457,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
               return
             replay_api.clear_route(self, identity, payload['segmentName'].rsplit('--', 1)[0].replace('_', '|'))
             result = history.delete_videos(payload['segmentName'])
+            local_playback().forget_deleted()  # wat: whole-route player
         except ReplayHTTPError as error:
           self.json(error.status, {'error': error.message})
         except ValueError:

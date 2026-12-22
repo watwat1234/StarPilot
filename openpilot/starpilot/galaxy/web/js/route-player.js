@@ -173,7 +173,9 @@ export const RoutePlayer = {
           recovered = true
           this.target = this.position() // The media is attached anew, from time 0.
           this.startAt = this.time
-          hls.recoverMediaError()
+          const playing = this.live ? !this.$refs.video.paused : this.wantsPlay
+          hls.recoverMediaError() // Leaves the video paused.
+          if (playing) this.$refs.video.play().catch(() => {})
         } else if (!media || !this.fallBack()) this.fail({ status: data.response?.code })
       })
       hls.loadSource(url)

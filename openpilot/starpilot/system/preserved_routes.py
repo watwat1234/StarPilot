@@ -48,6 +48,23 @@ def preserved_route_segments(candidates) -> set:
     return set()
 
 
+def listed_first(root, segments, max_routes: int, max_segments: int) -> set:
+  """The preserved routes a drive list shows even when newer drives fill it, at most half of it. Takes its
+  [(segment name, route)] in newest-first order."""
+  sizes: dict = {}
+  preserved: dict = {}
+  for name, route in segments:
+    sizes[route] = sizes.get(route, 0) + 1
+    if route not in preserved and _flagged(os.path.join(root, name)):
+      preserved[route] = None
+  first, room = set(), max_segments // 2
+  for route in preserved:
+    if len(first) < max_routes // 2 and sizes[route] <= room:
+      first.add(route)
+      room -= sizes[route]
+  return first
+
+
 def preserved_storage(log_root) -> dict | None:
   """How much storage preserved routes take, over every root the deleter manages. None if it can't be read."""
   try:

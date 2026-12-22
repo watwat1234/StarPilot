@@ -102,12 +102,14 @@ def test_the_last_segments_length_is_probed_once_and_falls_back_to_a_minute(reco
   make_h264(make_segment(recordings, 0) / 'qcamera.ts')
   calls = []
   real = subprocess.run
-  monkeypatch.setattr(route_playback.subprocess, 'run', lambda *args, **kwargs: calls.append(kwargs) or real(*args, **kwargs))
+  monkeypatch.setattr(route_playback.subprocess, 'run', lambda *args, **kwargs: calls.append((args[0], kwargs)) or real(*args, **kwargs))
   assert [playback.route_segments(ROUTE, 'fcamera')[-1][1] for _ in range(3)] == [pytest.approx(.4)] * 3
-  assert len(calls) == 1 and calls[0]['timeout'] == route_playback.FFPROBE_TIMEOUT_SECONDS
+  assert len(calls) == 1 and calls[0][1]['timeout'] == route_playback.FFPROBE_TIMEOUT_SECONDS
+  assert calls[0][0][:3] == ['nice', '-n', '19']
 
   (recordings / segment_name(0) / 'qcamera.ts').write_bytes(b'not video')
-  assert playback.route_segments(ROUTE, 'fcamera')[-1][1] == 60.0
+  assert [playback.route_segments(ROUTE, 'fcamera')[-1][1] for _ in range(3)] == [60.0] * 3
+  assert len(calls) == 2, 'a failed probe is not repeated'
 
 
 @pytest.mark.parametrize(('route', 'camera', 'error'), [
@@ -168,6 +170,64 @@ def test_setting_an_attribute_keeps_the_entry(recordings, playback):
   source.chmod(0o600)  # moves the change time only, like an upload mark
   read_part(playback, 0, 'init.mp4')
   assert len(list(playback.video_cache.iterdir())) == 1
+
+
+def test_an_upload_mark_during_a_remux_does_not_fail_it(recordings, playback, monkeypatch):
+  source = make_segment(recordings, 0) / 'fcamera.hevc'
+  real = playback._children.run
+
+  def run(*args, **kwargs):
+    status = real(*args, **kwargs)
+    source.chmod(0o600)
+    return status
+  monkeypatch.setattr(playback._children, 'run', run)
+  lease = playback.video_part(segment_name(0), 'fcamera', 'init.mp4')
+  try:
+    assert lease.source.current()
+  finally:
+    lease.close()
+
+
+def test_a_recording_that_changes_during_a_remux_is_not_kept(recordings, playback, monkeypatch):
+  source = make_segment(recordings, 0) / 'fcamera.hevc'
+  real = playback._children.run
+
+  def run(*args, **kwargs):
+    status = real(*args, **kwargs)
+    source.write_bytes(HEVC + HEVC)
+    return status
+  monkeypatch.setattr(playback._children, 'run', run)
+  with pytest.raises(RecordingMediaUnavailable):
+    playback.video_part(segment_name(0), 'fcamera', 'init.mp4')
+  assert list(playback.video_cache.iterdir()) == []
+
+
+def test_jobs_keep_the_caches_within_their_budget(recordings, playback, monkeypatch):
+  monkeypatch.setattr(route_playback, 'VIDEO_CACHE_BYTES', 0)
+  monkeypatch.setattr(route_playback, 'TIMELINE_CACHE_BYTES', 0)
+  for number in range(2):
+    make_segment(recordings, number)
+    read_part(playback, number, 'init.mp4')
+  assert [path.name.split('~')[0] for path in playback.video_cache.iterdir()] == [segment_name(1)]
+  (recordings / segment_name(1) / 'qlog.zst').unlink()
+  fake_parser(monkeypatch, playback)
+  playback.timeline_part(segment_name(0), 'timeline.json')
+  (recordings / segment_name(1) / 'qlog.zst').write_bytes(b'qlog')
+  playback.timeline_part(segment_name(1), 'timeline.json')
+  assert [path.name.split('~')[0] for path in playback.timeline_cache.iterdir()] == [segment_name(1)]
+
+
+def test_deleted_recordings_leave_the_cache(recordings, playback, monkeypatch):
+  for number in range(2):
+    make_segment(recordings, number)
+    read_part(playback, number, 'init.mp4')
+  fake_parser(monkeypatch, playback)
+  playback.timeline_part(segment_name(0), 'timeline.json')
+  (playback.video_cache / '.tmp-running').mkdir()
+  (recordings / segment_name(0) / 'fcamera.hevc').unlink()
+  playback.forget_deleted()
+  assert sorted(path.name.split('~')[0] for path in playback.video_cache.iterdir()) == ['.tmp-running', segment_name(1)]
+  assert len(list(playback.timeline_cache.iterdir())) == 2, 'their logs are still there'
 
 
 def test_a_failed_remux_is_an_error_and_leaves_nothing(recordings, playback):
@@ -233,6 +293,10 @@ def test_shutdown_kills_a_running_child(playback):
   worker.join(5)
   assert not worker.is_alive() and result[0] not in (0, None)
   assert playback._children.run(['true'], 1) is None
+
+
+def test_children_run_at_the_lowest_priority(playback):
+  assert playback._children.run(['sh', '-c', 'exit $(nice)'], 5) == 19
 
 
 def test_a_child_over_its_time_is_stopped(playback):
@@ -349,13 +413,13 @@ class Client:
   def __init__(self, server):
     self.server, self.cookie = server, ''
 
-  def __call__(self, path, method='GET', **headers):
+  def __call__(self, path, method='GET', payload=None, **headers):
     if self.cookie:
       headers['Cookie'] = self.cookie
     body = None
     if method == 'POST':
       headers.update({'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{self.server.server_port}'})
-      body = json.dumps({'password': 'password123'} if path.endswith('/login') else {})
+      body = json.dumps({'password': 'password123'} if path.endswith('/login') else payload or {})
     connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
     try:
       connection.request(method, path, body, headers)
@@ -420,3 +484,34 @@ def test_http_playback(recordings, client, monkeypatch, playback):
     monkeypatch.setattr(playback, 'timeline_part', refuse)
     status, body, _ = client(base + paths[3])
     assert (status, json.loads(body)['code']) == (503, code)
+
+
+def test_http_the_servers_own_playback_knows_parked_and_forgets_deleted_drives(recordings, tmp_path, monkeypatch):
+  monkeypatch.setattr(route_playback, 'starpilot_storage_root', lambda: tmp_path / 'storage')
+  for number in range(2):
+    make_segment(recordings, number)
+  access = GalaxyAccessOwner(tmp_path / 'access')
+  access.configure('password123', lambda: True)
+  parked = [False]
+  server = make_server(port=0, owner=access, recordings=DriveHistory(recordings), parked=lambda: parked[0])
+  worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+  worker.start()
+  try:
+    client = Client(server)
+    client.cookie = client('/api/auth/login', 'POST')[2]['Set-Cookie'].split(';', 1)[0]
+    base = '/api/recordings/playback/segment/'
+    status, body, _ = client(f'{base}{segment_name(0)}/timeline/timeline.json')
+    assert (status, json.loads(body)['code']) == (503, 'onroad')
+    parked[0] = True
+    for number in range(2):
+      assert client(f'{base}{segment_name(number)}/fcamera/init.mp4')[0] == 200
+    cache = tmp_path / 'storage' / 'route_playback' / 'video'
+    assert len(list(cache.iterdir())) == 2
+    assert client('/api/recordings/delete-videos', 'POST', {'segmentName': segment_name(0)})[0] == 200
+    assert [path.name.split('~')[0] for path in cache.iterdir()] == [segment_name(1)]
+    assert client('/api/recordings/action', 'POST', {'action': 'delete', 'routeId': ROUTE, 'confirmed': True})[0] == 200
+    assert list(cache.iterdir()) == []
+  finally:
+    server.shutdown()
+    worker.join(5)
+    server.server_close()

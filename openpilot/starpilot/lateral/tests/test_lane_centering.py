@@ -11,10 +11,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from openpilot.cereal import messaging
+from openpilot.cereal import log, messaging
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
-from openpilot.starpilot.lateral.lane_centering import (ControlMode, LaneCenteringController, LaneCenteringInput,
-                                                       LaneCenteringSettings, MAX_CORRECTION, raw_correction)
+from openpilot.starpilot.lateral.lane_centering import (ACQUIRE_TAU, ControlMode, LaneCenteringController,
+                                                       LaneCenteringInput, LaneCenteringSettings, MAX_CORRECTION,
+                                                       MAX_CORRECTION_JERK, RELEASE_TAU, raw_correction)
 
 
 XS = [float(i) for i in range(51)]
@@ -1693,3 +1694,275 @@ class TestWeaveDamping(unittest.TestCase):
     bad_settings = LaneCenteringSettings(enabled=True, smoothing=1)  # type: ignore[arg-type]
     bad = replace(self._obs(0.12, smoothing=True), settings=bad_settings)
     self.assertEqual(ctl.update(bad).reason, "invalid_input")
+
+
+class TestHandoffSoftening(unittest.TestCase):
+  @staticmethod
+  def _obs(error_m: float, *, speed: float = 20.0, base: float = 0.0, accel: float | None = 0.0,
+           smoothing: bool = True, dt: float = 0.01, turn_signal: bool = False,
+           driver_override: bool = False, lane_change: bool = False, lateral_active: bool = True,
+           prob: float = 0.9, strength: float = 1.0,
+           measured: float | None = None, delay: float | None = None, sample_id: int = 1) -> LaneCenteringInput:
+    m = model(left=-1.8 + error_m, right=1.8 + error_m, prob=prob)
+    if lane_change:
+      m.meta.laneChangeState = log.LaneChangeState.laneChangeStarting
+    settings = LaneCenteringSettings(enabled=True, offset_m=0.0, e2e_authority=0.0,
+                                     pause_on_signal=True, strength=strength, smoothing=smoothing)
+    return LaneCenteringInput(
+      model=m, model_sample_id=sample_id, model_valid=True, base_curvature=base,
+      speed_mps=speed, mode=ControlMode.COMBINED, lateral_active=lateral_active,
+      settings=settings, elapsed_seconds=dt, turn_signal_active=turn_signal,
+      driver_override=driver_override, measured_curvature=measured, lateral_delay_s=delay,
+      accel_mps2=accel,
+    )
+
+  def test_smoothing_false_preserves_upstream_lane_change_and_acquire(self):
+    ctl = LaneCenteringController()
+    for i in range(100):
+      ctl.update(self._obs(0.32, smoothing=False, sample_id=i + 1))
+    self.assertGreater(ctl._correction, 0.0)
+    res_lc = ctl.update(self._obs(0.32, smoothing=False, lane_change=True, sample_id=101))
+    self.assertEqual(res_lc.reason, "lane_change")
+    self.assertEqual(res_lc.correction, 0.0)
+    # Re-acquire with smoothing=False must match a fresh un-ramped controller tick-for-tick.
+    ref = LaneCenteringController()
+    r_after = ctl.update(self._obs(0.32, smoothing=False, sample_id=102))
+    r_ref = ref.update(self._obs(0.32, smoothing=False, sample_id=1))
+    self.assertAlmostEqual(r_after.correction, r_ref.correction, places=12)
+
+  def test_lane_change_fades_arms_and_hands_off_to_qualified(self):
+    ctl = LaneCenteringController()
+    base = 0.0004
+    for i in range(200):
+      ctl.update(self._obs(0.32, base=base, smoothing=True, measured=0.0, delay=0.1, sample_id=i + 1))
+    before = ctl._correction
+    self.assertGreater(before, 0.0)
+    self.assertIsNotNone(ctl._tracker.path)
+    # Seed non-zero ages to verify lane_change resets both _reacquire_age and _unqualified_age.
+    ctl._position_trim = 0.05
+    ctl._position_age = 0.8
+    ctl._reacquire_age = 0.4
+    ctl._unqualified_age = 0.6
+    dt = 0.01
+    res1 = ctl.update(self._obs(0.32, base=base, smoothing=True, lane_change=True, dt=dt, sample_id=201))
+    self.assertEqual(res1.reason, "lane_change")
+    self.assertAlmostEqual(res1.correction, before * math.exp(-dt / RELEASE_TAU), places=12)
+    self.assertEqual(ctl._position_trim, 0.0)
+    self.assertEqual(ctl._position_age, 0.0)
+    self.assertIsNone(ctl._tracker.path)
+    self.assertEqual(len(ctl._command_history), 1)
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    res2 = ctl.update(self._obs(0.32, base=base, smoothing=True, lane_change=True, dt=dt, sample_id=202))
+    self.assertLess(res2.correction, res1.correction)
+    self.assertAlmostEqual(res2.correction, res1.correction * math.exp(-dt / RELEASE_TAU), places=12)
+    # Full lane_change -> qualified handoff from non-zero residual correction ramps the step.
+    residual = res2.correction
+    res_q = ctl.update(self._obs(0.32, base=base, smoothing=True, dt=dt, sample_id=203))
+    self.assertEqual(res_q.reason, "qualified")
+    self.assertEqual(res_q.candidate_curvature, base + res_q.correction)
+    # Target for error_m=0.32, speed=20.0, strength=1.0 is (0.32 - 0.08) * 2 / 400 * 0.30 = 0.00036.
+    target = raw_correction(self._obs(0.32).model, 20.0, 0.0, 0.0) * 0.30
+    expected_step = (target - residual) * (1.0 - math.exp(-dt / ACQUIRE_TAU)) * (dt / 1.5)
+    self.assertAlmostEqual(res_q.correction, residual + expected_step, places=12)
+    # Opposite-sign re-entry after lane_change fade also ramps cleanly without sign overshoot.
+    res_lc3 = ctl.update(self._obs(0.32, base=base, smoothing=True, lane_change=True, dt=dt, sample_id=204))
+    res_opp = ctl.update(self._obs(-0.32, base=base, smoothing=True, dt=dt, sample_id=205))
+    self.assertEqual(res_opp.reason, "qualified")
+    expected_opp = (-target - res_lc3.correction) * (1.0 - math.exp(-dt / ACQUIRE_TAU)) * (dt / 1.5)
+    self.assertAlmostEqual(res_opp.correction, res_lc3.correction + expected_opp, places=12)
+    self.assertEqual(res_opp.candidate_curvature, base + res_opp.correction)
+
+  def test_signal_release_fades_arms_and_ramps_reacquire(self):
+    ctl = LaneCenteringController()
+    for i in range(100):
+      ctl.update(self._obs(0.32, smoothing=True, sample_id=i + 1))
+    before = ctl._correction
+    self.assertGreater(before, 0.0)
+    ctl._reacquire_age = 0.45
+    ctl._unqualified_age = 0.7
+    dt = 0.01
+    res_sig = ctl.update(self._obs(0.32, smoothing=True, turn_signal=True, dt=dt, sample_id=101))
+    self.assertEqual(res_sig.reason, "signal_release")
+    self.assertAlmostEqual(res_sig.correction, before * math.exp(-dt / RELEASE_TAU), places=12)
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    # After signal release fades to zero, qualified re-entry ramps on tick 1.
+    for i in range(400):
+      ctl.update(self._obs(0.32, smoothing=True, turn_signal=True, dt=dt, sample_id=102 + i))
+    self.assertEqual(ctl._correction, 0.0)
+    ref = LaneCenteringController()
+    r_after = ctl.update(self._obs(0.32, smoothing=True, dt=dt, sample_id=600))
+    r_ref = ref.update(self._obs(0.32, smoothing=True, dt=dt, sample_id=1))
+    self.assertEqual(r_after.reason, "qualified")
+    self.assertAlmostEqual(r_after.correction, r_ref.correction * (dt / 1.5), places=12)
+
+  def test_driver_override_and_inactive_reset_immediately_and_arm_reacquire(self):
+    for label, reset_kw, expected_reason in (
+      ("driver_override", {"driver_override": True}, "driver_override"),
+      ("inactive", {"lateral_active": False}, "inactive"),
+    ):
+      with self.subTest(case=label):
+        ctl = LaneCenteringController()
+        for i in range(100):
+          ctl.update(self._obs(0.32, smoothing=True, sample_id=i + 1))
+        self.assertGreater(ctl._correction, 0.0)
+        # Seed non-zero ages to verify reset() clears both.
+        ctl._reacquire_age = 0.5
+        ctl._unqualified_age = 0.8
+        res_rst = ctl.update(self._obs(0.32, smoothing=True, sample_id=101, **reset_kw))
+        self.assertEqual(res_rst.reason, expected_reason)
+        self.assertEqual(res_rst.correction, 0.0)
+        self.assertTrue(ctl._reacquire_armed)
+        self.assertEqual(ctl._reacquire_age, 0.0)
+        self.assertEqual(ctl._unqualified_age, 0.0)
+        # Tick 1 after reset scales step by exact ramp = dt / 1.5.
+        ref = LaneCenteringController()
+        r_after = ctl.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=102))
+        r_ref = ref.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=1))
+        self.assertEqual(r_after.reason, "qualified")
+        self.assertAlmostEqual(r_after.correction, r_ref.correction * (0.01 / 1.5), places=12)
+
+  def test_brief_vs_sustained_unqualified_model_arming(self):
+    ctl = LaneCenteringController()
+    for i in range(50):
+      ctl.update(self._obs(0.32, smoothing=True, sample_id=i + 1))
+    self.assertFalse(ctl._reacquire_armed)
+    # 1.49 s (< 1.5 s) does NOT arm the re-acquire ramp; qualified tick matches un-ramped step.
+    for i in range(149):
+      res = ctl.update(self._obs(0.32, smoothing=True, prob=0.1, dt=0.01, sample_id=100 + i))
+      self.assertEqual(res.reason, "unqualified_model")
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertAlmostEqual(ctl._unqualified_age, 1.49, places=9)
+    prev_corr = ctl._correction
+    target = raw_correction(self._obs(0.32).model, 20.0, 0.0, 0.0) * 0.30
+    res_back = ctl.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=250))
+    self.assertEqual(res_back.reason, "qualified")
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    self.assertFalse(ctl._reacquire_armed)
+    expected_unramped = prev_corr + (target - prev_corr) * (1.0 - math.exp(-0.01 / ACQUIRE_TAU))
+    self.assertAlmostEqual(res_back.correction, expected_unramped, places=12)
+    # Exact binary-sum 1.50 s (6 * 0.25 s) pins >= boundary and DOES arm the re-acquire ramp.
+    for i in range(6):
+      ctl.update(self._obs(0.32, smoothing=True, prob=0.1, dt=0.25, sample_id=300 + i))
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    prev_armed = ctl._correction
+    res_ramped = ctl.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=310))
+    expected_ramped = prev_armed + (target - prev_armed) * (1.0 - math.exp(-0.01 / ACQUIRE_TAU)) * (0.01 / 1.5)
+    self.assertAlmostEqual(res_ramped.correction, expected_ramped, places=12)
+    # Advance mid-ramp to 0.30 s, then inject a brief 0.20 s blip: ramp age persists and _unqualified_age tracks blip.
+    for i in range(29):
+      ctl.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=400 + i))
+    self.assertAlmostEqual(ctl._reacquire_age, 0.30, places=9)
+    for i in range(20):
+      ctl.update(self._obs(0.32, smoothing=True, prob=0.1, dt=0.01, sample_id=500 + i))
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertAlmostEqual(ctl._reacquire_age, 0.30, places=9)
+    self.assertAlmostEqual(ctl._unqualified_age, 0.20, places=9)
+    # Extending the dropout past 1.50 s resets non-zero _reacquire_age back to 0.0.
+    for i in range(130):
+      ctl.update(self._obs(0.32, smoothing=True, prob=0.1, dt=0.01, sample_id=600 + i))
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+
+  def test_smoothing_toggle_clears_reacquire_state(self):
+    ctl = LaneCenteringController()
+    ctl.update(self._obs(0.32, smoothing=True, driver_override=True, sample_id=1))
+    # Advance mid-ramp and accumulate _unqualified_age so all 3 fields are non-zero before toggle.
+    for i in range(20):
+      ctl.update(self._obs(0.32, smoothing=True, dt=0.01, sample_id=2 + i))
+    ctl.update(self._obs(0.32, smoothing=True, prob=0.1, dt=0.5, sample_id=30))
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertAlmostEqual(ctl._reacquire_age, 0.20, places=9)
+    self.assertAlmostEqual(ctl._unqualified_age, 0.50, places=9)
+    # Direct True -> False into signal_release clears all 3 fields immediately and does not re-arm.
+    res_sig = ctl.update(self._obs(0.32, smoothing=False, turn_signal=True, sample_id=31))
+    self.assertEqual(res_sig.reason, "signal_release")
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    # Sustained unqualified_model with smoothing=False must not arm re-acquire state.
+    for i in range(160):
+      ctl.update(self._obs(0.32, smoothing=False, prob=0.1, dt=0.01, sample_id=100 + i))
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    # Direct True -> False into qualified clears non-zero ramp state and matches un-ramped acquire.
+    ctl.update(self._obs(0.32, smoothing=True, driver_override=True, sample_id=300))
+    ctl.update(self._obs(0.32, smoothing=True, dt=0.25, sample_id=301))
+    self.assertTrue(ctl._reacquire_armed)
+    self.assertAlmostEqual(ctl._reacquire_age, 0.25, places=9)
+    ctl._correction = 0.0
+    ref = LaneCenteringController()
+    r_off = ctl.update(self._obs(0.32, smoothing=False, dt=0.01, sample_id=302))
+    r_ref = ref.update(self._obs(0.32, smoothing=False, dt=0.01, sample_id=1))
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertEqual(ctl._unqualified_age, 0.0)
+    self.assertAlmostEqual(r_off.correction, r_ref.correction, places=12)
+
+  def test_reacquire_ramp_shape_completion_and_command_history(self):
+    ctl = LaneCenteringController()
+    ref = LaneCenteringController()
+    base = 0.0005
+    dt = 0.01
+    target = raw_correction(self._obs(0.32).model, 20.0, 0.0, 0.0) * 0.30
+    ctl.update(self._obs(0.32, base=base, smoothing=True, driver_override=True, sample_id=1))
+    self.assertTrue(ctl._reacquire_armed)
+    prev_corr = 0.0
+    for i in range(149):
+      res = ctl.update(self._obs(0.32, base=base, smoothing=True, dt=dt, sample_id=2 + i))
+      self.assertTrue(ctl._reacquire_armed)
+      self.assertEqual(ctl._command_history[-1], (ctl._position_clock, base + res.correction, base))
+      if i in (0, 74):
+        ramp = ((i + 1) * dt) / 1.5
+        expected_step = (target - prev_corr) * (1.0 - math.exp(-dt / ACQUIRE_TAU)) * ramp
+        self.assertAlmostEqual(res.correction - prev_corr, expected_step, places=12)
+      prev_corr = res.correction
+    # Tick 150 reaches 1.50 s, disarms cleanly, and takes the full un-ramped acquire step.
+    res_end = ctl.update(self._obs(0.32, base=base, smoothing=True, dt=dt, sample_id=151))
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertEqual(ctl._command_history[-1], (ctl._position_clock, base + res_end.correction, base))
+    expected_unramped_end = (target - prev_corr) * (1.0 - math.exp(-dt / ACQUIRE_TAU))
+    self.assertAlmostEqual(res_end.correction - prev_corr, expected_unramped_end, places=12)
+    # Exact binary-sum 1.50 s (6 * 0.25 s) pins >= disarm boundary.
+    ctl_bin = LaneCenteringController()
+    ctl_bin.update(self._obs(0.32, base=base, smoothing=True, driver_override=True, sample_id=1))
+    for i in range(5):
+      ctl_bin.update(self._obs(0.32, base=base, smoothing=True, dt=0.25, sample_id=2 + i))
+      self.assertTrue(ctl_bin._reacquire_armed)
+    ctl_bin.update(self._obs(0.32, base=base, smoothing=True, dt=0.25, sample_id=7))
+    self.assertFalse(ctl_bin._reacquire_armed)
+    self.assertEqual(ctl_bin._reacquire_age, 0.0)
+    # After steady-state settling, converged correction matches an un-ramped reference exactly.
+    for i in range(700):
+      res_ctl = ctl.update(self._obs(0.32, base=base, smoothing=True, dt=dt, sample_id=200 + i))
+      res_ref = ref.update(self._obs(0.32, base=base, smoothing=True, dt=dt, sample_id=200 + i))
+    self.assertAlmostEqual(res_ctl.correction, res_ref.correction, places=9)
+    # Large dt > ramp duration disarms cleanly on tick 1 and matches un-ramped tick-1 with dt=2.0.
+    ctl.update(self._obs(0.32, base=base, smoothing=True, driver_override=True, sample_id=950))
+    ref_big = LaneCenteringController()
+    res_big_dt = ctl.update(self._obs(0.32, base=base, smoothing=True, dt=2.0, sample_id=951))
+    res_big_ref = ref_big.update(self._obs(0.32, base=base, smoothing=True, dt=2.0, sample_id=1))
+    self.assertFalse(ctl._reacquire_armed)
+    self.assertEqual(ctl._reacquire_age, 0.0)
+    self.assertAlmostEqual(res_big_dt.correction, res_big_ref.correction, places=12)
+
+  def test_reacquire_jerk_cap_scaling_at_high_speed(self):
+    ctl = LaneCenteringController()
+    speed = 35.0
+    dt = 0.01
+    max_step_base = MAX_CORRECTION_JERK * dt / speed / speed
+    ctl.update(self._obs(1.5, speed=speed, strength=3.0, smoothing=True, driver_override=True, sample_id=1))
+    prev = 0.0
+    for tick in range(1, 150):
+      res = ctl.update(self._obs(1.5, speed=speed, strength=3.0, smoothing=True, dt=dt, sample_id=1 + tick))
+      delta = res.correction - prev
+      if tick in (30, 75, 149):
+        ramp = (tick * dt) / 1.5
+        expected_cap = max_step_base * (0.35 + 0.65 * ramp)
+        self.assertAlmostEqual(delta, expected_cap, places=12)
+      prev = res.correction

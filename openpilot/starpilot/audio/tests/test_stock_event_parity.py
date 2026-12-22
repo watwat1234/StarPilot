@@ -12,6 +12,8 @@ from openpilot.common.params import Params
 
 from openpilot.selfdrive.ui.soundd import Soundd, AudibleAlert, CRITICAL_MAX, sound_list
 
+from openpilot.starpilot.audio.departure_sound import DEPARTURE_SOUND, departure_auto_volume
+
 from openpilot.starpilot.audio.sound_pack import read_wav, installed_packs, read_selection, migrate_removed_selection
 
 EXPECTED = {
@@ -25,6 +27,7 @@ EXPECTED = {
  AudibleAlert.warningSoft: ('critical.wav', None, 1.0),
  AudibleAlert.warningImmediate: ('dm_critical.wav', None, 1.0),
  CRITICAL_MAX: ('dm_critical_max.wav', None, 1.0),
+ DEPARTURE_SOUND: ('departure.wav', 1, 1.0),
 }
 
 def test_stock_every_event_current_upstream_mapping_and_callback(tmp_path):
@@ -40,7 +43,7 @@ def test_stock_every_event_current_upstream_mapping_and_callback(tmp_path):
     output = np.zeros((len(expected), 1), dtype=np.float32)
     with patch('pathlib.Path.open', side_effect=AssertionError('callback disk access')):
       sound.callback(output, len(expected), None, None)
-    np.testing.assert_array_equal(output[:, 0], expected * 0.5)
+    np.testing.assert_array_equal(output[:, 0], expected * departure_auto_volume(alert, 0.5, 0.5))
   assert params.get('SoundPack') == 'stock'
 
 def test_removed_installed_selection_migrates_default_and_cannot_shadow(tmp_path):

@@ -241,7 +241,7 @@ def main() -> NoReturn:
     elif not system_time_valid() or rtc_clock.car_clock_due():
       car_local = read_car_clock(can_sock)
       car_utc = car_clock_to_utc(car_local, utc_offset) if car_local is not None else None
-      if car_utc is not None and min_date() <= car_utc <= MAX_DATE and not rtc_clock.agrees_with_car_clock(car_utc, CAR_CLOCK_MAX_DRIFT):
+      if car_utc is not None and min_date() <= car_utc <= MAX_DATE and not rtc_clock.keep_over_car_clock(car_utc, CAR_CLOCK_MAX_DRIFT):
         cloudlog.warning(f"timed: setting time from car clock: {car_utc} (offset {utc_offset})")
         set_time(car_utc)
         set_from_car_clock = True

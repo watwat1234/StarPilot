@@ -84,6 +84,7 @@ def reanchor_after_reset(saved, rtc_now):
   """A reset RTC restarts at 0, so count from there: early by the time from the save to the reset, never late."""
   if saved is None or rtc_now is None or rtc_now >= saved["rtc"]:
     return saved
+  cloudlog.warning(f"rtc_clock: RTC reset ({rtc_now} < {saved['rtc']}), restored time will be early")
   return {"rtc": 0, "utc": saved["utc"], "source": "reset"}
 
 
@@ -121,27 +122,25 @@ class RtcClock:
     if t is None:
       cloudlog.warning(f"rtc_clock: not restoring: {reason}")
       return
-    if anchor is not self.saved:
-      # keep the new anchor, or the next boot would mistake the reset RTC for elapsed time and go backwards
-      cloudlog.warning(f"rtc_clock: RTC reset ({rtc} < {self.saved['rtc']}), restored time will be early")
-      save_offset(**anchor, path=self.offset_path)
-      self.saved = anchor
-    s = self.saved
-    cloudlog.warning(f"rtc_clock: restoring time to {t} (rtc {rtc}, offset {s['utc'] - s['rtc']}, from {s['source']})")
+    offset, source = anchor["utc"] - anchor["rtc"], anchor["source"]
+    if source == "reset":
+      # move the anchor to now, or the next boot (or another reset) would go backwards
+      self.saved = save_offset(rtc, rtc + offset, source, self.offset_path) or anchor
+    cloudlog.warning(f"rtc_clock: restoring time to {t} (rtc {rtc}, offset {offset}, from {source})")
     set_time(t)
     self.restored = True
 
   def car_clock_due(self):
-    """On an unconfirmed restore, whether to read the car's clock now. Rate limited."""
-    if not self.restored or self.car_clock_agreed or self.trusted or time.monotonic() < self.next_car_clock_check:
+    """Whether to check an untrusted clock against the car's now, also after a timed restart. Rate limited."""
+    if self.car_clock_agreed or self.trusted or time.monotonic() < self.next_car_clock_check:
       return False
     self.next_car_clock_check = time.monotonic() + CAR_CLOCK_INTERVAL
     return True
 
-  def agrees_with_car_clock(self, car_utc, max_drift):
-    """Whether to keep the restored time: the RTC is the finer clock unless the car's clock shows it is wrong."""
-    if not self.restored:
-      return False
+  def keep_over_car_clock(self, car_utc, max_drift):
+    """Whether to keep the system time: the RTC is the finer clock unless the car's clock shows it is wrong."""
+    if self.trusted and system_time_valid():  # NTP can sync during the car clock read
+      return True
     now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     self.car_clock_agreed = abs(car_utc - now) <= max_drift
     return self.car_clock_agreed
@@ -153,8 +152,8 @@ class RtcClock:
     """
     now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     error = gps_time - now
-    if abs(error) < datetime.timedelta(seconds=GPS_MATCH_S):
-      self.gps_trusted = True
+    self.gps_trusted = abs(error) < datetime.timedelta(seconds=GPS_MATCH_S)
+    if self.gps_trusted:
       self.gps_error_s = round(error.total_seconds())
 
   def update(self):

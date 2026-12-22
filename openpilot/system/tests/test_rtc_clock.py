@@ -125,16 +125,16 @@ def test_rtc_reset_restores_an_early_time_that_never_goes_backwards(tmp_path, mo
   env = Env(tmp_path, monkeypatch)
   save_offset(RTC, REAL_UTC, "ntp", str(env.offset_path))
   calls = []
-  # the last boot is past the saved RTC, where the reset alone no longer shows
-  for rtc in (5, 3600, RTC + 60):
+  # the third boot is past the saved RTC, where the reset alone no longer shows; the last follows a second reset
+  for rtc in (5, 3600, RTC + 60, 7):
     env.set_rtc(rtc)
     env.clock().restore(calls.append)
-  assert calls == [REAL_TIME + datetime.timedelta(seconds=rtc) for rtc in (5, 3600, RTC + 60)]
-  assert env.saved() == {"rtc": 0, "utc": REAL_UTC, "source": "reset"}
+  assert calls == [REAL_TIME + datetime.timedelta(seconds=s) for s in (5, 3600, RTC + 60, RTC + 67)]
+  assert env.saved() == {"rtc": 7, "utc": REAL_UTC + RTC + 67, "source": "reset"}
 
   env.ntp_path.write_text("")
   env.clock().update()
-  assert env.saved() == {"rtc": RTC + 60, "utc": REAL_UTC, "source": "ntp"}
+  assert env.saved() == {"rtc": 7, "utc": REAL_UTC, "source": "ntp"}
 
 
 def test_unreadable_rtc_keeps_the_save(tmp_path, monkeypatch):
@@ -145,6 +145,37 @@ def test_unreadable_rtc_keeps_the_save(tmp_path, monkeypatch):
   env.clock().restore(calls.append)
   assert calls == []
   assert env.saved() == saved()
+
+
+def test_update_survives_no_rtc_and_a_failed_save(tmp_path, monkeypatch):
+  env = Env(tmp_path, monkeypatch)
+  env.ntp_path.write_text("")
+  env.rtc_path.unlink()
+  c = env.clock()
+  c.update()
+  assert env.saved() is None
+
+  env.set_rtc(RTC)
+  env.mono += 60
+  def full(src, dst):
+    raise OSError(28, "No space left on device")
+  with monkeypatch.context() as m:
+    m.setattr(rtc_clock.os, "replace", full)
+    c.update()
+    assert env.saved() is None
+  env.mono += 60
+  c.update()
+  assert env.saved()["rtc"] == RTC
+
+
+def test_reset_restores_even_if_the_anchor_cannot_be_saved(tmp_path, monkeypatch):
+  env = Env(tmp_path, monkeypatch)
+  save_offset(RTC, REAL_UTC, "ntp", str(env.offset_path))
+  env.set_rtc(5)
+  monkeypatch.setattr(rtc_clock, "save_offset", lambda *a: None)
+  calls = []
+  env.clock().restore(calls.append)
+  assert calls == [REAL_TIME + datetime.timedelta(seconds=5)]
 
 
 def test_does_not_read_the_6x_file():
@@ -259,6 +290,8 @@ class Loop:
       save_offset(RTC, REAL_UTC, "ntp", str(self.offset_path))
     self.car_error = None  # None: no car clock on CAN
     self.gps = False
+    self.date_fails = False
+    self.on_step = self.on_car_read = lambda: None
     self.set_calls, self.car_reads, self.learned = [], [], []
 
     sim = self
@@ -289,6 +322,7 @@ class Loop:
 
     def read_car_clock(sock):
       self.car_reads.append(self.mono)
+      self.on_car_read()
       return None if self.car_error is None else self.true + self.car_error + self.OFFSET
 
     for module in (timed, rtc_clock):
@@ -315,13 +349,19 @@ class Loop:
   def set_time(self, t):
     if abs(self.sys - t) >= datetime.timedelta(seconds=10):
       self.set_calls.append(t)
-      self.sys = t
+      if not self.date_fails:
+        self.sys = t
+
+  def ntp_sync(self):
+    self.ntp_path.write_text("")
+    self.sys = self.true
 
   def step(self):
     if self.steps == 0:
       raise LoopDone
     self.steps -= 1
     self.advance(1.)
+    self.on_step()
 
   def run(self, steps):
     self.steps = steps
@@ -396,6 +436,7 @@ def test_loop_ntp_ends_the_seed_then_saves_and_learns(tmp_path, monkeypatch):
   assert loop.error < datetime.timedelta(seconds=2)
   assert len(loop.set_calls) == 1
   assert loop.saved()["source"] == "ntp"
+  assert len(loop.car_reads) == 1  # the learning read only
   assert loop.learned
 
 
@@ -406,3 +447,72 @@ def test_loop_restarted_on_a_seed_does_not_save_or_learn(tmp_path, monkeypatch):
   loop.run(200)
   assert loop.saved() == saved()
   assert loop.learned == []
+
+
+def test_loop_restarted_on_an_early_seed_still_uses_the_car_clock(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.true += datetime.timedelta(days=2)
+  loop.run(5)
+  loop.car_error = datetime.timedelta(0)
+  loop.run(20)
+  assert loop.error < datetime.timedelta(seconds=2)
+  assert loop.saved() == saved()
+  assert loop.learned == []
+
+
+def test_loop_car_clock_corrects_a_late_seed(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.true -= datetime.timedelta(hours=1)
+  loop.car_error = datetime.timedelta(0)
+  loop.run(20)
+  assert loop.error < datetime.timedelta(seconds=2)
+
+
+def test_loop_ntp_during_a_car_clock_read_wins(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.car_error = datetime.timedelta(hours=1)  # stale UTC offset
+  loop.on_car_read = loop.ntp_sync
+  loop.run(5)
+  assert loop.error < datetime.timedelta(seconds=2)
+
+
+def test_loop_ntp_later_corrects_the_seed(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.true += datetime.timedelta(days=2)
+  def ntp_at_30():
+    if loop.mono == 1030.:
+      loop.ntp_sync()
+  loop.on_step = ntp_at_30
+  loop.run(29)
+  assert loop.saved() == saved()
+  loop.run(100)
+  assert loop.error < datetime.timedelta(seconds=2)
+  assert loop.saved()["source"] == "ntp"
+  assert abs(loop.saved()["utc"] - loop.true.replace(tzinfo=datetime.UTC).timestamp()) < 200
+
+
+def test_loop_gps_after_the_car_clock_resumes_learning(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch, save=False)
+  loop.car_error = datetime.timedelta(seconds=60)
+  loop.on_step = lambda: setattr(loop, "gps", loop.mono >= 1050.)
+  loop.run(100)
+  assert loop.error < datetime.timedelta(seconds=2)
+  assert loop.learned and loop.learned[0] >= 1050.
+
+
+def test_loop_failed_date_command_is_never_trusted(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.date_fails = loop.gps = True
+  loop.run(100)
+  assert loop.saved() == saved()
+  assert loop.learned == []
+
+
+def test_loop_logs_the_seed_error_at_the_first_gps_time(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.true += datetime.timedelta(seconds=100)
+  loop.gps = True
+  logs = []
+  monkeypatch.setattr(rtc_clock.cloudlog, "warning", logs.append)
+  loop.run(5)
+  assert [line for line in logs if "GPS - system" in line] and "100" in logs[-1]

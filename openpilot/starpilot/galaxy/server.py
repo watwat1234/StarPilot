@@ -33,6 +33,7 @@ from openpilot.starpilot.galaxy.recording_library import RecordingLibrary
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, DriveHistoryUnavailable, SegmentInUse, SegmentMissing, recording_details
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner
 from openpilot.starpilot.galaxy.recording_media import RecordingMedia, RecordingMediaUnavailable
+from openpilot.starpilot.galaxy.route_playback import RoutePlayback, serve as serve_playback  # wat: whole-route player
 from openpilot.starpilot.galaxy.recording_http import camera_video, send_recording
 from openpilot.starpilot.galaxy.replay_http import ReplayHTTP, ReplayHTTPError
 from openpilot.starpilot.galaxy.route_inventory import CatalogError
@@ -520,6 +521,12 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         server.recording_media_source = recording_media_source
     return recording_media_source
 
+  def local_playback():  # wat: whole-route player
+    with recording_media_lock:
+      if getattr(server, 'route_playback_source', None) is None:
+        server.route_playback_source = RoutePlayback(getattr(history, 'root', None), parked=parked)
+      return server.route_playback_source
+
   def local_summary():
     nonlocal summary_source
     with summary_lock:
@@ -811,6 +818,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         return
       if path.startswith('/api/replay/'):
         replay_api.get(self, path)
+        return
+      if path.startswith('/api/recordings/playback/'):  # wat: whole-route player
+        serve_playback(self, path.removeprefix('/api/recordings/playback/'), local_playback)
         return
       if path.startswith('/api/recordings/route/'):
         if urlsplit(self.path).query:

@@ -289,6 +289,9 @@ class RoutePlayback:
 
   def _probe(self, source: VerifiedRecording) -> float:
     key = self._entry(Path(), source)
+    known = self._durations.get(key)
+    if known is not None:
+      return known
     with self._probing:  # one at a time; the others then find its answer
       if key not in self._durations:
         seconds = SEGMENT_SECONDS
@@ -298,8 +301,10 @@ class RoutePlayback:
                                    _descriptor(source)], capture_output=True, text=True, check=True,
                                   timeout=FFPROBE_TIMEOUT_SECONDS, pass_fds=(source.source_fd,))
           seconds = float(result.stdout)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (ValueError, subprocess.CalledProcessError):
           pass  # kept as a full minute, so a damaged file is not probed on every request
+        except (OSError, subprocess.SubprocessError):
+          return SEGMENT_SECONDS  # a busy device; the next request tries again
         if len(self._durations) > 256:
           self._durations.clear()
         self._durations[key] = seconds if math.isfinite(seconds) and seconds > 0 else SEGMENT_SECONDS
@@ -374,6 +379,7 @@ class RoutePlayback:
       _split_fmp4(joined, temp)
       joined.unlink()
       temp.rename(entry)  # last, so a half-written one is never served
+      self.forget_deleted()  # it may have been deleted meanwhile
     except (OSError, ValueError) as error:
       raise RecordingMediaUnavailable('Camera recording could not be prepared') from error
     finally:
@@ -460,6 +466,7 @@ class RoutePlayback:
         if _is_timeline(temp):
           shutil.rmtree(entry, ignore_errors=True)
           temp.rename(entry)
+      self.forget_deleted()  # some may have been deleted meanwhile
     except OSError as error:
       if not _is_timeline(requested):
         raise RecordingMediaUnavailable('Drive log could not be read') from error

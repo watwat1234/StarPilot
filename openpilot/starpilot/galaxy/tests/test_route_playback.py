@@ -14,6 +14,7 @@ import pytest
 from openpilot.starpilot.galaxy import route_playback
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.drive_history import DriveHistory
+from openpilot.starpilot.galaxy.recording_library import RecordingLibrary
 from openpilot.starpilot.galaxy.recording_media import (RecordingMediaChanged, RecordingMediaMissing, RecordingMediaUnavailable,
                                                         _ffmpeg_binary)
 from openpilot.starpilot.galaxy.route_playback import Onroad, Preparing, RoutePlayback
@@ -110,6 +111,24 @@ def test_the_last_segments_length_is_probed_once_and_falls_back_to_a_minute(reco
   (recordings / segment_name(0) / 'qcamera.ts').write_bytes(b'not video')
   assert [playback.route_segments(ROUTE, 'fcamera')[-1][1] for _ in range(3)] == [60.0] * 3
   assert len(calls) == 2, 'a failed probe is not repeated'
+
+
+def test_a_probe_that_times_out_is_tried_again_and_does_not_hold_up_known_lengths(recordings, playback, monkeypatch):
+  make_h264(make_segment(recordings, 0) / 'qcamera.ts')
+  real = subprocess.run
+
+  def late(*args, **kwargs):
+    raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+  monkeypatch.setattr(route_playback.subprocess, 'run', late)
+  assert playback.route_segments(ROUTE, 'fcamera')[-1][1] == 60.0
+  monkeypatch.setattr(route_playback.subprocess, 'run', real)
+  assert playback.route_segments(ROUTE, 'fcamera')[-1][1] == pytest.approx(.4)
+  answer = []
+  with playback._probing:
+    reader = threading.Thread(target=lambda: answer.append(playback.route_segments(ROUTE, 'fcamera')), daemon=True)
+    reader.start()
+    reader.join(5)
+    assert answer, 'a known length does not wait for another probe'
 
 
 @pytest.mark.parametrize(('route', 'camera', 'error'), [
@@ -228,6 +247,30 @@ def test_deleted_recordings_leave_the_cache(recordings, playback, monkeypatch):
   playback.forget_deleted()
   assert sorted(path.name.split('~')[0] for path in playback.video_cache.iterdir()) == ['.tmp-running', segment_name(1)]
   assert len(list(playback.timeline_cache.iterdir())) == 2, 'their logs are still there'
+
+
+def test_a_recording_deleted_while_its_job_finishes_is_not_kept(recordings, playback, monkeypatch):
+  make_segment(recordings, 0)
+  split = route_playback._split_fmp4
+
+  def split_then_delete(*args):
+    split(*args)
+    (recordings / segment_name(0) / 'fcamera.hevc').unlink()
+  monkeypatch.setattr(route_playback, '_split_fmp4', split_then_delete)
+  with pytest.raises(RecordingMediaMissing):
+    playback.video_part(segment_name(0), 'fcamera', 'init.mp4')
+  assert list(playback.video_cache.iterdir()) == []
+
+  fake_parser(monkeypatch, playback)
+  parse = playback._children.run
+
+  def parse_then_delete(*args, **kwargs):
+    parse(*args, **kwargs)
+    (recordings / segment_name(0) / 'qlog.zst').unlink()
+  monkeypatch.setattr(playback._children, 'run', parse_then_delete)
+  with pytest.raises(RecordingMediaUnavailable):
+    playback.timeline_part(segment_name(0), 'timeline.json')
+  assert list(playback.timeline_cache.iterdir()) == []
 
 
 def test_a_failed_remux_is_an_error_and_leaves_nothing(recordings, playback):
@@ -510,6 +553,17 @@ def test_http_the_servers_own_playback_knows_parked_and_forgets_deleted_drives(r
     assert client('/api/recordings/delete-videos', 'POST', {'segmentName': segment_name(0)})[0] == 200
     assert [path.name.split('~')[0] for path in cache.iterdir()] == [segment_name(1)]
     assert client('/api/recordings/action', 'POST', {'action': 'delete', 'routeId': ROUTE, 'confirmed': True})[0] == 200
+    assert list(cache.iterdir()) == []
+
+    # A delete that stops partway still clears what is gone.
+    make_segment(recordings, 0)
+    assert client(f'{base}{segment_name(0)}/fcamera/init.mp4')[0] == 200
+
+    def stops_partway(*args, **kwargs):
+      (recordings / segment_name(0) / 'fcamera.hevc').unlink()
+      raise ValueError('In use')
+    monkeypatch.setattr(RecordingLibrary, 'action', stops_partway)
+    assert client('/api/recordings/action', 'POST', {'action': 'delete', 'routeId': ROUTE, 'confirmed': True})[0] == 400
     assert list(cache.iterdir()) == []
   finally:
     server.shutdown()

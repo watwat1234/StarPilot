@@ -52,6 +52,10 @@ _SMOOTHING_FAST_LAT_ACCEL = (0.5, 1.0)        # m/s^2
 _SMOOTHING_FAST_ACCEL = (1.0, 2.0)            # m/s^2
 _SMOOTHING_FAST_HOLD = 1.0                    # s
 _SMOOTHING_RELEASE_TAU = 1.0                  # s
+# wat: hard-break re-acquire ramp (softens post-lane-change / post-override re-entry).
+_REACQUIRE_RAMP_SECONDS = 1.5
+_REACQUIRE_JERK_MIN_SCALE = 0.35
+_REACQUIRE_UNQUALIFIED_ARM_SECONDS = 1.5
 
 
 class ControlMode(StrEnum):
@@ -311,6 +315,9 @@ class LaneCenteringController:
     self._clearance_observation = None
     self._smoothed_error = 0.0
     self._smoothing_fast = 0.0
+    self._reacquire_armed = False
+    self._reacquire_age = 0.0
+    self._unqualified_age = 0.0
 
   def reset(self) -> None:
     self._correction = 0.0
@@ -322,6 +329,9 @@ class LaneCenteringController:
     self._tracker.reset()
     self._smoothed_error = 0.0
     self._smoothing_fast = 0.0
+    self._reacquire_armed = True
+    self._reacquire_age = 0.0
+    self._unqualified_age = 0.0
 
   def _remember_command(self, curvature: float) -> None:
     source = self._clearance_observation
@@ -347,7 +357,7 @@ class LaneCenteringController:
     self._remember_command(base + correction)
     return LaneCenteringResult(base + correction, correction, (correction > 0) - (correction < 0), reason)
 
-  def _fade(self, base: float, dt: float, reason: str) -> LaneCenteringResult:
+  def _fade(self, base: float, dt: float, reason: str, *, smoothing: bool = False) -> LaneCenteringResult:
     self._position_trim = 0.0
     self._position_age = 0.0
     self._command_history.clear()
@@ -359,6 +369,17 @@ class LaneCenteringController:
     if abs(self._smoothed_error) < 1e-12:
       self._smoothed_error = 0.0
     self._smoothing_fast = max(0.0, self._smoothing_fast - dt / _SMOOTHING_FAST_HOLD)
+    # wat: arm re-acquire ramp on hard breaks or sustained unqualified_model dropouts.
+    if smoothing:
+      if reason in ("lane_change", "signal_release"):
+        self._reacquire_armed = True
+        self._reacquire_age = 0.0
+        self._unqualified_age = 0.0
+      elif reason == "unqualified_model":
+        self._unqualified_age += dt
+        if self._unqualified_age >= _REACQUIRE_UNQUALIFIED_ARM_SECONDS:
+          self._reacquire_armed = True
+          self._reacquire_age = 0.0
     return self._result(base, reason)
 
   def _smooth_error(self, error: float, lookahead: float, speed: float, base: float, accel: float | None, dt: float) -> float:
@@ -466,6 +487,9 @@ class LaneCenteringController:
       return self._result(base, "unqualified_body")
     try:
       if observation.model.meta.laneChangeState != log.LaneChangeState.off:
+        if settings.smoothing:
+          self._tracker.reset()
+          return self._fade(base, dt, "lane_change", smoothing=True)
         self.reset()
         return self._result(base, "lane_change")
     except (AttributeError, TypeError, ValueError):
@@ -474,9 +498,12 @@ class LaneCenteringController:
     if not settings.smoothing:
       self._smoothed_error = 0.0
       self._smoothing_fast = 0.0
+      self._reacquire_armed = False
+      self._reacquire_age = 0.0
+      self._unqualified_age = 0.0
     if settings.pause_on_signal and observation.turn_signal_active:
       self._tracker.reset()
-      return self._fade(base, dt, "signal_release")
+      return self._fade(base, dt, "signal_release", smoothing=settings.smoothing)
     self._position_clock += dt
     # Filtering runs per control tick, including repeated model samples.
     geometry = _reader_geometry_key(observation.model)
@@ -501,7 +528,7 @@ class LaneCenteringController:
                                                      _paths=paths, _single_target=tracked.y,
                                                      _error_filter=error_filter)
     if raw is None or not math.isfinite(raw):
-      return self._fade(base, dt, "unqualified_model")
+      return self._fade(base, dt, "unqualified_model", smoothing=settings.smoothing)
     target = clip_scalar(raw, -0.004, 0.004) * 0.30
     if strength != 1.0:
       target = clip_scalar(target * strength, -MAX_CORRECTION, MAX_CORRECTION)
@@ -559,8 +586,19 @@ class LaneCenteringController:
     else:
       self._position_trim = 0.
       self._position_age = 0.
+    self._unqualified_age = 0.0
     step = (target - self._correction) * (1.0 - math.exp(-dt / ACQUIRE_TAU))
     max_step = MAX_CORRECTION_JERK * dt / speed / speed
+    # wat: ease re-entry after a hard break or sustained unqualified dropout.
+    if settings.smoothing and self._reacquire_armed:
+      self._reacquire_age += dt
+      if self._reacquire_age >= _REACQUIRE_RAMP_SECONDS:
+        self._reacquire_armed = False
+        self._reacquire_age = 0.0
+      else:
+        ramp = clip_scalar(self._reacquire_age / _REACQUIRE_RAMP_SECONDS, 0.0, 1.0)
+        step *= ramp
+        max_step *= _REACQUIRE_JERK_MIN_SCALE + (1.0 - _REACQUIRE_JERK_MIN_SCALE) * ramp
     self._correction += clip_scalar(step, -max_step, max_step)
     self._correction = clip_scalar(self._correction, -MAX_CORRECTION, MAX_CORRECTION)
     return self._result(base, "qualified")

@@ -1,5 +1,7 @@
 """Departure chime selection, volume and playback on the Python and native paths."""
 import importlib
+import shutil
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -111,3 +113,18 @@ def test_auto_gain_keeps_the_tuned_loudness(device, ambient_db, base):
 def test_internal_key_is_safe_for_the_native_mixer():
   assert DEPARTURE_SOUND > 0 and DEPARTURE_SOUND not in AudibleAlert.schema.enumerants.values()
   assert len(soundd.sound_list) <= 16
+
+
+@pytest.mark.parametrize('damaged', [None, b'', b'version https://git-lfs.github.com/spec/v1\n', b'RIFF\x00\x00'])
+def test_bad_chime_file_uses_prompt_and_keeps_critical_alerts(tmp_path, damaged):
+  shutil.copytree(Path(soundd.__file__).resolve().parents[1] / 'assets', tmp_path / 'assets',
+                  ignore=lambda _path, names: [name for name in names if not name.startswith('sounds') and not name.endswith('.wav')])
+  chime = tmp_path / 'assets/sounds/departure.wav'
+  chime.unlink()
+  if damaged is not None:
+    chime.write_bytes(damaged)
+  with patch.object(soundd, '__file__', str(tmp_path / 'ui/soundd.py')):
+    daemon = soundd.Soundd(Params(str(tmp_path / 'params')), pack_root=tmp_path / 'packs')
+  assert daemon.loaded_sounds[DEPARTURE_SOUND] is daemon.loaded_sounds[AudibleAlert.prompt]
+  daemon.update_alert(AudibleAlert.warningImmediate)
+  assert np.any(daemon.get_sound_data(4096))

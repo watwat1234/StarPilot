@@ -15,6 +15,8 @@ BUILTIN_FILES = {
   "refuse.wav": "warning_1.wav", "warning.wav": "warning_1.wav", "pre_alert.wav": "warning_1.wav",
   "dm_warning.wav": "warning_2.wav", "critical.wav": "warning_2.wav", "dm_critical.wav": "warning_3.wav",
 }
+# Optional sounds must never stop soundd, which also plays the critical alerts.
+FALLBACK_FILES = {"departure.wav": "warning.wav"}
 REMOVED_PACKS = frozenset(("frog", "frogpilot", "stalin"))
 MAX_WAV_BYTES = 48000 * 2 * 30 + 4096
 LEGACY_NAMES = {
@@ -346,9 +348,14 @@ class SoundPackLoader:
           # A damaged optional pack must not stop working stock alerts.
           pass
       if selected is None:
-        if filename not in self.stock_sounds:
-          self.stock_sounds[filename] = read_wav(self.stock / filename)
-        selected = self.stock_sounds[filename]
+        try:
+          if filename not in self.stock_sounds:
+            self.stock_sounds[filename] = read_wav(self.stock / filename)
+          selected = self.stock_sounds[filename]
+        except (OSError, EOFError, ValueError, wave.Error):
+          selected = result.get(FALLBACK_FILES.get(filename, ""))
+          if selected is None:
+            raise
       if directory:
         for candidate in dict.fromkeys((LEGACY_NAMES.get(filename, filename), filename)):
           try:

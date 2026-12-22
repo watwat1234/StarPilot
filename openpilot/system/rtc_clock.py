@@ -112,6 +112,11 @@ class RtcClock:
     """NTP or GPS set the clock. False on a restored or car clock, also after timed restarts on one."""
     return self.gps_trusted or ntp_synced(self.ntp_path)
 
+  @property
+  def unconfirmed(self):
+    """Running on a restored time that GPS, NTP or the car's clock has not backed up or replaced yet."""
+    return self.restored and not self.car_clock_agreed and not self.trusted
+
   def restore(self, set_time):
     if system_time_valid():
       cloudlog.info("rtc_clock: clock already valid, not restoring")

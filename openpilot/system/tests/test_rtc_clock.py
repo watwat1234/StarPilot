@@ -292,7 +292,7 @@ class Loop:
     self.gps = False
     self.date_fails = False
     self.on_step = self.on_car_read = lambda: None
-    self.set_calls, self.car_reads, self.learned = [], [], []
+    self.set_calls, self.car_reads, self.learned, self.published = [], [], [], []
 
     sim = self
     class SimDatetime(datetime.datetime):
@@ -332,9 +332,9 @@ class Loop:
     monkeypatch.setattr(timed, "PC", True)
     monkeypatch.setattr(timed, "Params", lambda: None)
     monkeypatch.setattr(timed, "get_gps_location_service", lambda params: "gps")
-    monkeypatch.setattr(timed, "messaging", SimpleNamespace(PubMaster=lambda s: SimpleNamespace(send=lambda *a: None),
+    monkeypatch.setattr(timed, "messaging", SimpleNamespace(PubMaster=lambda s: SimpleNamespace(send=self.publish),
                                                             SubMaster=FakeSubMaster, sub_sock=lambda *a, **kw: None))
-    monkeypatch.setattr(timed, "clock_message", lambda: None)
+    monkeypatch.setattr(timed, "clock_message", lambda: SimpleNamespace(valid=valid()))
     monkeypatch.setattr(timed, "read_car_clock", read_car_clock)
     monkeypatch.setattr(timed, "load_utc_offset", lambda: self.OFFSET)
     monkeypatch.setattr(timed, "learn_utc_offset", lambda local, utc: self.learned.append(self.mono))
@@ -351,6 +351,15 @@ class Loop:
       self.set_calls.append(t)
       if not self.date_fails:
         self.sys = t
+
+  def publish(self, service, msg):
+    assert service == "clocks"
+    self.published.append((msg.valid, self.sys - datetime.timedelta(seconds=self.mono)))
+
+  def valid_clock_jump(self):
+    """Largest difference between valid logged clocks; Galaxy's drive analysis rejects a drive over 5 s."""
+    offsets = [offset for ok, offset in self.published if ok]
+    return max(offsets) - min(offsets)
 
   def ntp_sync(self):
     self.ntp_path.write_text("")
@@ -516,3 +525,43 @@ def test_loop_logs_the_seed_error_at_the_first_gps_time(tmp_path, monkeypatch):
   monkeypatch.setattr(rtc_clock.cloudlog, "warning", logs.append)
   loop.run(5)
   assert [line for line in logs if "GPS - system" in line] and "100" in logs[-1]
+
+
+@pytest.mark.parametrize("source", ["gps", "ntp", "car"])
+def test_loop_logs_the_seed_as_invalid_until_corrected(tmp_path, monkeypatch, source):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.true += datetime.timedelta(days=2)
+  def correct_at_50():
+    if loop.mono < 1050.:
+      return
+    if source == "gps":
+      loop.gps = True
+    elif source == "car":
+      loop.car_error = datetime.timedelta(0)
+    elif not loop.ntp_path.exists():
+      loop.ntp_sync()
+  loop.on_step = correct_at_50
+  loop.run(100)
+  assert not any(ok for ok, _ in loop.published[:49])
+  assert loop.published[-1][0]
+  assert loop.valid_clock_jump() < datetime.timedelta(seconds=5)
+
+
+def test_loop_logs_the_seed_as_invalid_without_any_other_clock(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.run(100)
+  assert not any(ok for ok, _ in loop.published)
+
+
+def test_loop_logs_valid_once_the_car_clock_agrees(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch)
+  loop.car_error = datetime.timedelta(seconds=90)
+  loop.run(20)
+  assert [ok for ok, _ in loop.published] == [False] + [True] * 19
+
+
+def test_loop_without_a_restore_logs_validity_as_before(tmp_path, monkeypatch):
+  loop = Loop(tmp_path, monkeypatch, save=False)
+  loop.car_error = datetime.timedelta(0)
+  loop.run(20)
+  assert [ok for ok, _ in loop.published] == [False] + [True] * 19

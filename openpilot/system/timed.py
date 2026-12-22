@@ -214,7 +214,10 @@ def main() -> NoReturn:
   while True:
     sm.update(1000)
 
-    pm.send('clocks', clock_message())
+    clock_msg = clock_message()
+    # log readers reject a drive whose valid clock jumps, as it does when GPS corrects a restored time
+    clock_msg.valid = clock_msg.valid and not rtc_clock.unconfirmed
+    pm.send('clocks', clock_msg)
 
     gps = sm[gps_location_service]
     gps_time = datetime.datetime.fromtimestamp(gps.unixTimestampMillis / 1000., datetime.UTC).replace(tzinfo=None)

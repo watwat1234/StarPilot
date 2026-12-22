@@ -105,6 +105,39 @@ def test_summarize_classifies_states_logged_before_the_minutes_first_aol_message
   assert timeline['spans'] == [[0.0, 1.0, 'aol', 0, False]]
 
 
+def test_summarize_reads_aol_from_the_axis_state_of_7_0_drives():
+  # 7.0 logs the old starpilotCarState flag as false. The first axis state stands for the states before it.
+  def axis(active):
+    return SimpleNamespace(lateralActive=active)
+
+  timeline = route_timeline.summarize(_events(
+    5,
+    (0.0, 'starpilotCarState', _aol(False)),
+    (0.0, 'carState', _car(False)),
+    (0.0, 'selfdriveState', _state(False, False)),
+    (0.05, 'aolAxisState', axis(True)),
+    (0.1, 'selfdriveState', _state(False, False)),
+    (1.0, 'starpilotCarState', _aol(False)),
+    (2.0, 'carState', _car(True)),
+    (2.0, 'selfdriveState', _state(False, False)),
+    (3.0, 'carState', _car(False, standstill=True)),
+    (3.0, 'selfdriveState', _state(False, False)),  # still on while stopped
+    (4.0, 'carState', _car(False)),
+    (4.0, 'aolAxisState', axis(False)),
+    (4.0, 'selfdriveState', _state(False, False)),
+    (5.0, 'aolAxisState', axis(True)),
+    (5.0, 'selfdriveState', _state(True, True)),  # engaged wins
+    (6.0, 'selfdriveState', _state(True, True)),
+  ))[0]
+  assert timeline['spans'] == [
+    [0.0, 2.0, 'aol', 0, False],
+    [2.0, 3.0, 'overriding', 0, False],
+    [3.0, 4.0, 'aol', 0, True],
+    [4.0, 5.0, 'disengaged', 0, False],
+    [5.0, 6.0, 'engaged', 0, False],
+  ]
+
+
 def test_summarize_without_aol_messages_ignores_steering_while_disengaged():
   timeline = route_timeline.summarize(_events(
     5, (0.0, 'carState', _car(True)), (0.0, 'selfdriveState', _state(False, False)), (1.0, 'selfdriveState', _state(False, False))))[0]

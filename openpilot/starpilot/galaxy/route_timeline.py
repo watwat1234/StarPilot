@@ -23,7 +23,7 @@ LATE_THUMBNAIL_SECONDS = 30
 MAX_QLOG_BYTES = 256 * 1024 * 1024
 MIN_WALL_TIME = 1577836800  # 2020: an earlier clock was never set
 ALERT_LEVELS = {'normal': 0, 'userPrompt': 1, 'critical': 2}
-MESSAGE_TYPES = frozenset(('selfdriveState', 'carState', 'starpilotCarState', 'thumbnail', 'clocks'))
+MESSAGE_TYPES = frozenset(('selfdriveState', 'carState', 'starpilotCarState', 'aolAxisState', 'thumbnail', 'clocks'))
 
 
 def open_qlog(root: Path, segment: str) -> VerifiedRecording:
@@ -58,10 +58,11 @@ def summarize(events):
   start = started_at = None
   spans = []
   thumbnail, thumbnail_at, late = None, None, None
-  # Latest values, kept with each selfdriveState as it is logged. A minute's first starpilotCarState and carState
-  # stand for the states logged before them, so until both arrive selfdriveStates wait (a qlog without them flushes
-  # them at the end).
-  aol, steering_pressed, standstill, waiting = None, None, None, []
+  # Latest values, kept with each selfdriveState as it is logged. A minute's first aolAxisState and carState stand for
+  # the states logged before them, so until both arrive selfdriveStates wait (a qlog without them flushes them at the
+  # end). Always-On Lateral is aolAxisState.lateralActive, which holds through a stop (carControl.latActive does not).
+  # Drives recorded on 6.x have only starpilotCarState.alwaysOnLateralEnabled, which 7.0 leaves false.
+  aol, has_axis, steering_pressed, standstill, waiting = None, False, None, None, []
 
   def add(seconds, state, enabled, alert, aol, steering_pressed, stopped):
     key = [_state(state, enabled, aol, steering_pressed), alert, bool(stopped)]
@@ -86,10 +87,15 @@ def summarize(events):
         fill_waiting(5, message.steeringPressed)
         fill_waiting(6, message.standstill)
       steering_pressed, standstill = message.steeringPressed, message.standstill
-    elif which == 'starpilotCarState':
+    elif which == 'starpilotCarState' and not has_axis:
       if aol is None:
         fill_waiting(4, message.alwaysOnLateralEnabled)
       aol = message.alwaysOnLateralEnabled
+    elif which == 'aolAxisState':
+      if not has_axis:
+        for waited in waiting:
+          waited[4] = message.lateralActive
+      aol, has_axis = message.lateralActive, True
     elif which == 'selfdriveState':
       alert = ALERT_LEVELS.get(str(message.alertStatus), 0)
       waiting.append([seconds, str(message.state), message.enabled, alert, aol, steering_pressed, standstill])
@@ -101,7 +107,7 @@ def summarize(events):
       late = seconds, bytes(message.thumbnail)
     elif which == 'thumbnail' and thumbnail is None:
       thumbnail, thumbnail_at = bytes(message.thumbnail), seconds
-    if waiting and aol is not None and standstill is not None:
+    if waiting and has_axis and standstill is not None:
       for waited in waiting:
         add(*waited)
       waiting = []

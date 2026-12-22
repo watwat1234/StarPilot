@@ -458,15 +458,14 @@ def test_loop_restarted_on_a_seed_does_not_save_or_learn(tmp_path, monkeypatch):
   assert loop.learned == []
 
 
-def test_loop_restarted_on_an_early_seed_still_uses_the_car_clock(tmp_path, monkeypatch):
+def test_loop_restarted_after_gps_ignores_a_wrong_car_clock(tmp_path, monkeypatch):
   loop = Loop(tmp_path, monkeypatch)
-  loop.true += datetime.timedelta(days=2)
+  loop.car_error = datetime.timedelta(minutes=5)
+  loop.gps = True
   loop.run(5)
-  loop.car_error = datetime.timedelta(0)
+  loop.gps = False
   loop.run(20)
   assert loop.error < datetime.timedelta(seconds=2)
-  assert loop.saved() == saved()
-  assert loop.learned == []
 
 
 def test_loop_car_clock_corrects_a_late_seed(tmp_path, monkeypatch):

@@ -136,8 +136,11 @@ class RtcClock:
     self.restored = True
 
   def car_clock_due(self):
-    """Whether to check an untrusted clock against the car's now, also after a timed restart. Rate limited."""
-    if self.car_clock_agreed or self.trusted or time.monotonic() < self.next_car_clock_check:
+    """Whether to check a restored clock against the car's now. Rate limited.
+
+    Not after a timed restart: GPS may have set the clock before it, and the car's clock can be wrong.
+    """
+    if not self.restored or self.car_clock_agreed or self.trusted or time.monotonic() < self.next_car_clock_check:
       return False
     self.next_car_clock_check = time.monotonic() + CAR_CLOCK_INTERVAL
     return True

@@ -5,18 +5,18 @@ import { GxIconButton } from "./icon-button.js"
 import { GxDialog } from "./dialog.js"
 import { GalaxySelect } from "./galaxy-select.js"
 import { RecordingActions } from "./recording-actions.js"
-import { CameraViewer } from "./camera-viewer.js"
+import { RoutePlayer } from "./route-player.js" // wat: whole-route player
 import { ReplayViewer, replayableSegment } from "./replay.js"
 import { requestJson } from "./startup.js"
 import { LOCAL, VIDEOS, hasVideo, availableFiles, validRouteDetail, routeDate, cameraLabel, recordingUrl, driveVideoUrl,
   logUrl, logArchiveUrl, connectRouteUrl, formatBytes, detailMetric, segmentSummaryUrl, validSegmentSummary } from "./recording-data.js"
 
 export const RouteWorkspace = {
-  components: { GxState, GxNotice, GxIconButton, GxDialog, GalaxySelect, RecordingActions, CameraViewer, ReplayViewer, DrivingHelp },
+  components: { GxState, GxNotice, GxIconButton, GxDialog, GalaxySelect, RecordingActions, RoutePlayer, ReplayViewer, DrivingHelp },
   props: { routeId: { type: String, required: true }, summary: { type: Object, default: null },
     initialMode: { type: String, default: "footage" }, exports: { type: Object, required: true }, unauthorized: { type: Function, required: true } },
   emits: ["back", "changed"],
-  data() { return { route: null, status: "loading", error: "", viewMode: this.initialMode, segmentNumber: null, camera: "fcamera",
+  data() { return { route: null, status: "loading", error: "", viewMode: this.initialMode, segmentNumber: null, camera: "qcamera",
     replayMounted: false, replayBusy: false, changingMode: false, infoMode: "files", generation: 0,
     details: null, detailsName: null, detailsStatus: "idle", detailsError: "", detailsGeneration: 0,
     deleting: null, deleteSelection: null, deleteError: "" } },
@@ -85,10 +85,6 @@ export const RouteWorkspace = {
         if (this.infoMode === "details") this.openDetails(next)
       } catch (error) { this.error = error.message }
       finally { this.changingMode = false }
-    },
-    nextFootage() {
-      const next = this.route.segments.slice(this.segmentIndex + 1).find(segment => segment.files[this.camera])
-      if (next) this.chooseSegment(next.number)
     },
     async startExport(segment = null) {
       await this.exports.start(this.routeId, segment, () => this.stopReplay())
@@ -218,7 +214,7 @@ export const RouteWorkspace = {
         </div>
         <template v-if="segment">
           <GxState v-if="viewMode === 'footage' && !cameras.length" class="gx-route-workspace__empty">This route contains logs only. Download or inspect them below.</GxState>
-          <CameraViewer v-else-if="viewMode === 'footage'" ref="footage" :segment="segment" :camera="camera" :unauthorized="unauthorized" @ended="nextFootage" />
+          <RoutePlayer v-else-if="viewMode === 'footage'" ref="footage" :key="routeId" :route-id="routeId" :camera="camera" :segment="segment.number" :saved="route.segments" :route-start="route.startTime ?? null" :unauthorized="unauthorized" @segment="chooseSegment" @camera="camera=$event" />
           <ReplayViewer v-else-if="replayMounted && !exports.running" ref="replay" :client-id="exports.clientId" :route-id="routeId" :start-segment="segment.number" :unauthorized="unauthorized" @segment="chooseSegment" @busy="replayBusy=$event" />
           <GxState v-else class="gx-route-workspace__empty">{{ exports.running ? 'Replay is rendering an export. You can watch camera footage while it finishes.' : !replayable ? 'This segment needs saved driving logs and road video for replay. Choose another segment.' : 'Replay is stopped.' }}<button v-if="!exports.running && replayable" class="gx-btn gx-btn--tonal" @click="replayMounted=true">Play replay</button></GxState>
           <div v-if="viewMode === 'replay' || cameras.length" class="gx-route-workspace__downloads">

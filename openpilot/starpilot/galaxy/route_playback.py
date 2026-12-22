@@ -38,7 +38,7 @@ FFPROBE_TIMEOUT_SECONDS = 5
 REMUX_TIMEOUT_SECONDS = 60
 # Requests give up long before the job does, so a slow one doesn't hold one of the server's few request slots; the
 # player asks again and shares the job already running.
-REMUX_WAIT_SECONDS = 20
+REMUX_WAIT_SECONDS = 8  # below hls.js's 10 s limit for a first byte
 VIDEO_CACHE_BYTES = 512 * 1024 * 1024
 MAX_QUEUED_REMUXES = 2
 TEMP_PREFIX = '.tmp-'

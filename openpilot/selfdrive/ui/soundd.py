@@ -16,6 +16,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.aol.wire import INTENT_SERVICE
 from openpilot.starpilot.audio.alert_volume import ACC_ENGAGE_VOLUME, AOL_ENGAGE_VOLUME, AUTO, VOLUMES, effective_volume, read_volume
 from openpilot.starpilot.audio.axis_alerts import AxisAlerts
+from openpilot.starpilot.audio.departure_sound import DEPARTURE_SOUND, departure_auto_volume, departure_sound
 from openpilot.starpilot.audio.sound_pack import PACK_ROOT, SoundPackLoader, migrate_removed_selection
 
 SAMPLE_RATE = 48000
@@ -56,6 +57,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningSoft: ("critical.wav", None, MAX_VOLUME),
   AudibleAlert.warningImmediate: ("dm_critical.wav", None, MAX_VOLUME),
   CRITICAL_MAX: ("dm_critical_max.wav", None, MAX_VOLUME),
+  DEPARTURE_SOUND: ("departure.wav", 1, MAX_VOLUME),
 }
 
 ALERT_VOLUME_KEYS = {
@@ -68,6 +70,7 @@ ALERT_VOLUME_KEYS = {
   AudibleAlert.promptDistracted: "PromptDistractedVolume",
   AudibleAlert.warningSoft: "WarningSoftVolume",
   AudibleAlert.warningImmediate: "WarningImmediateVolume",
+  DEPARTURE_SOUND: "PromptVolume",
 }
 
 def check_selfdrive_timeout_alert(sm):
@@ -155,6 +158,7 @@ class Soundd:
     ambient = self.current_volume
     if sound_data is not None and self.pack_loader.is_builtin(sound_data):
       ambient = max(ambient, STARPILOT_AUTO_MIN)
+    ambient = departure_auto_volume(producing_alert, ambient, STARPILOT_AUTO_MIN)
     gain = ambient if key is None else effective_volume(
       key, self.saved_volumes.get(key), ambient,
       immediate_ramp=self.current_volume if producing_alert in (AudibleAlert.warningSoft, AudibleAlert.warningImmediate) else None)
@@ -262,7 +266,7 @@ class Soundd:
       if self.axis_alerts.chime_volume != ACC_ENGAGE_VOLUME:
         self.update_alert(new_alert, chime_volume=self.axis_alerts.chime_volume)
       else:
-        self.update_alert(new_alert)
+        self.update_alert(departure_sound(new_alert, sm['selfdriveState'].alertType))
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)
       self.selfdrive_timeout_alert = True

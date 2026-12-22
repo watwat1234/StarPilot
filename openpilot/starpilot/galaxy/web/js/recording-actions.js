@@ -54,7 +54,7 @@ export const RecordingActions = {
           <h3 id="gx-recording-action-title">{{ action === 'rename' ? 'Rename recording' : 'Delete recording?' }}</h3>
           <label v-if="action === 'rename'">Name<input class="gx-field" v-model="name" maxlength="128" required /></label>
           <p v-else>Delete {{ recording.displayName || recording.routeId }}? This cannot be undone.</p>
-          <p v-if="all">{{ includePreserved ? "Preserved drives will also be deleted." : "Preserved drives will be kept." }}</p>
+          <p v-if="all">{{ includePreserved ? "Preserved drives will also be deleted." : "Preserved and bookmarked drives will be kept." }}</p>
           <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
           <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="action=''">Cancel</button>
             <button class="gx-btn">{{ action === 'rename' ? 'Save name' : 'Delete recording' }}</button></div>

@@ -148,6 +148,20 @@ class DriveHistoryTest(unittest.TestCase):
     self.assertEqual({route['routeId']: route['segmentCount'] for route in result['routes']},
                      {'00000003--aaaaaaaaaa': 3, '00000002--aaaaaaaaaa': 3})
 
+  def test_capped_scan_keeps_older_preserved_routes_in_at_most_half_the_list(self):
+    def listed():
+      result = drive_history.DriveHistory(self.root, max_segments_per_route=6, max_segments=6).snapshot()
+      return {route['routeId'][:8]: route['segmentCount'] for route in result['routes']}
+    for counter in range(5):
+      for number in range(3):
+        path = self.segment(f'{counter:08x}--aaaaaaaaaa--{number}', 'rlog.zst')
+        modified = 1_700_000_000 + counter * 100 + number
+        os.utime(path, (modified, modified))
+    os.setxattr(self.root / '00000000--aaaaaaaaaa--1', 'user.sp_preserve_route', b'1')
+    self.assertEqual(listed(), {'00000004': 3, '00000000': 3})
+    os.setxattr(self.root / '00000001--aaaaaaaaaa--1', 'user.sp_preserve_route', b'1')
+    self.assertEqual(listed(), {'00000004': 3, '00000001': 3})
+
   def test_explicit_route_budget_preserves_default_and_rejects_invalid_limits(self):
     for counter in range(101):
       self.segment(f'{counter:08x}--aaaaaaaaaa--0', 'rlog.zst')

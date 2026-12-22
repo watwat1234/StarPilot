@@ -202,8 +202,8 @@ Galaxy does not provide cloud drive history, remote account setup, or updater ac
 
 The UI adapts StarPilot's earlier Vue Galaxy design; the adapted StarPilot
 source remains under the repository [LICENSE](../../../LICENSE). The bundled
-Vue and Bootstrap Icons assets retain their respective MIT notices in
-`web/vendor/notices/`. Other asset notices remain beside their files.
+Vue and Bootstrap Icons assets retain their respective MIT notices, and hls.js its Apache 2.0
+notice, in `web/vendor/notices/`. Other asset notices remain beside their files.
 
 ## Shared display language
 

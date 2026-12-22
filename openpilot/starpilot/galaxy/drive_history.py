@@ -15,6 +15,7 @@ import stat
 
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.connect.provider import PROVIDERS, recording_provider, route_url
+from openpilot.starpilot.system.preserved_routes import listed_first  # wat: whole-route preserve
 
 MAX_ROOT_ENTRIES = 2048
 MAX_ROUTES = 100
@@ -164,6 +165,9 @@ class DriveHistory:
         newest[matched.group('route')] = max(newest.get(matched.group('route'), 0.0), modified)
       listed.sort(key=lambda item: (-newest[item[1].group('route')], item[1].group('route'), len(item[1].group('number')),
                                     item[1].group('number')))
+      # wat: preserved routes stay listed when newer drives fill the list
+      first = listed_first(self.root, [(entry.name, matched.group('route')) for entry, matched, _ in listed], self.max_routes, self.max_segments)
+      listed.sort(key=lambda item: item[1].group('route') not in first)
       for entry, matched, _ in listed:
         route_id = matched.group('route').replace('_', '|')
         number_text = matched.group('number')

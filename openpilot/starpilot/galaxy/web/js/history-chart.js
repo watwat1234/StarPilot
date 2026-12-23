@@ -153,7 +153,7 @@ export const HistoryChart = {
         @pointermove="move" @pointerdown="move" @pointerleave="leave">
         <g class="gx-hchart__grid">
           <g v-for="tick in model.yTicks" :key="'y' + tick.label"><line :x1="model.pad.left" :x2="width - model.pad.right" :y1="tick.y" :y2="tick.y" /><text :x="model.pad.left - 6" :y="tick.y + 4" text-anchor="end">{{ tick.label }}</text></g>
-          <text v-for="tick in model.xTicks" :key="'x' + tick.x" :x="tick.x" :y="height - 6" text-anchor="middle">{{ tick.label }}</text>
+          <text v-for="tick in model.xTicks" :key="'x' + tick.x" :x="tick.x" :y="height - 6" :text-anchor="tick.x > width - 34 ? 'end' : 'middle'">{{ tick.label }}</text>
         </g>
         <path v-for="(d, i) in model.band" :key="'b' + i" :d="d" class="gx-hchart__band" />
         <g v-for="line in model.lines" :key="line.label" :class="'gx-hchart__ref gx-hchart__ref--' + (line.tone || 'warning')">

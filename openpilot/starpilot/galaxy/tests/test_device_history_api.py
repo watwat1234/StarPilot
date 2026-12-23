@@ -65,11 +65,11 @@ def test_missing_database_is_an_empty_history(tmp_path):
   assert status == 200 and body["samples"] == [] and body["sessions"] == [] and body["days"] == api.DEFAULT_DAYS
 
 
-def test_garbage_database_is_an_empty_history(tmp_path):
+def test_garbage_database_is_an_error_not_an_empty_history(tmp_path):
   path = tmp_path / "device.db"
   path.write_bytes(b"garbage" * 1000)
   status, body = respond("days=3", str(path))
-  assert status == 200 and body["samples"] == []
+  assert status == 503 and body["error"] and "samples" not in body
 
 
 @pytest.mark.parametrize("query", [

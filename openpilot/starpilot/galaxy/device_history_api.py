@@ -4,7 +4,7 @@ from urllib.parse import parse_qs
 
 from openpilot.common.hardware import HARDWARE
 from openpilot.starpilot.power.offroad_preferences import effective, read_saved
-from openpilot.starpilot.system.device_history import METRIC_SAMPLE_COLUMNS, read_history, thermal_limits
+from openpilot.starpilot.system.device_history import METRIC_SAMPLE_COLUMNS, HistoryUnreadable, read_history, thermal_limits
 
 MAX_DAYS = 365
 DEFAULT_DAYS = 30
@@ -12,7 +12,7 @@ DEFAULT_DAYS = 30
 
 def history_response(query: str, params, db_path=None, now=None, device_type=None) -> tuple[int, dict]:
   """(status, body). Query: days (1-365), metric (battery or thermal), samples (0 or 1, default 1).
-  A missing or unreadable database is an empty history, not an error."""
+  No database yet is an empty history; one that exists but can't be read is a 503."""
   try:
     fields = parse_qs(query, keep_blank_values=True, max_num_fields=8)
   except ValueError:
@@ -27,7 +27,10 @@ def history_response(query: str, params, db_path=None, now=None, device_type=Non
   if metric not in METRIC_SAMPLE_COLUMNS or samples not in ("0", "1"):
     return 400, {"error": "Invalid history query"}
   days = int(days_text)
-  history = read_history(days, db_path=db_path, now=now, include_samples=samples == "1", metric=metric)
+  try:
+    history = read_history(days, db_path=db_path, now=now, include_samples=samples == "1", metric=metric)
+  except HistoryUnreadable:
+    return 503, {"error": "The history database could not be read"}
   try:
     cutoff = effective(read_saved(params)).cutoff_tenths / 10
   except Exception:  # an unreadable preference only costs the cutoff line

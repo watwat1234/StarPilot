@@ -39,6 +39,7 @@ MAX_SAMPLE_ROWS = 10_000              # about 70 days of 10-minute buckets, a li
 MAX_SESSION_ROWS = 10_000
 MAX_DB_PAGES = 8192                   # hard cap on the file (32 MB at 4 KB pages); a write past it fails like a full disk
 TRIM_INTERVAL_S = 24 * 3600           # monotonic, in the writer
+TRIM_ROWS = 500                       # or once this many rows were added, so the tables stay within this much of the caps
 MIN_EDGE_FLUSH_S = 60.                # an ignition edge hands data to the writer at most this often
 MAX_QUEUE = 8                         # snapshots waiting for the writer; past it nothing is handed over until it catches up
 MAX_PENDING_SESSIONS = 64
@@ -565,6 +566,10 @@ def _add_missing_columns(db: sqlite3.Connection):
                   rest_from = 'ignition', topups = 0, rest_closed = 0 WHERE kind = 'park' AND start_flag = 'clean'""")
 
 
+def _is_full(error: Exception) -> bool:
+  return isinstance(error, sqlite3.OperationalError) and "full" in str(error).lower()
+
+
 def _is_corrupt(error: Exception) -> bool:
   """sqlite3 raises a plain DatabaseError (not OperationalError, which is locked, full, unwritable) for a damaged file."""
   if isinstance(error, sqlite3.OperationalError):
@@ -588,7 +593,8 @@ class _Writer:
     self._ids: dict[int, int] = {}      # seq -> sessions.id
     self._base: dict[int, dict] = {}    # seq -> the row a resumed session continues
     self._reconciled = False
-    self._last_trim: float | None = None  # monotonic
+    self._last_trim: float | None = None  # monotonic; None makes the next write trim first
+    self._added = 0                     # rows inserted since the last trim
     self._failing = False               # the last write failed: logged once per outage
     self._corrupt_count = 0
     self.disabled = False
@@ -651,7 +657,13 @@ class _Writer:
         self._reconcile(db)
         self._reconciled = True
 
-      trim = self._last_trim is None or time.monotonic() - self._last_trim >= TRIM_INTERVAL_S
+      # Before the inserts and in its own transaction, so it frees room for them when the file is at its size cap
+      if self._last_trim is None or self._added >= TRIM_ROWS or time.monotonic() - self._last_trim >= TRIM_INTERVAL_S:
+        with db:
+          _trim(db)
+        self._last_trim = time.monotonic()
+        self._added = 0
+
       try:
         with db:
           if self._rows:
@@ -660,8 +672,6 @@ class _Writer:
           for seq, values in self._sessions.items():
             if self._write_session(db, seq, self._merged(seq, values)):
               inserted.append(seq)
-          if trim:
-            _trim(db)
       except sqlite3.Error:
         for seq in inserted:  # rolled back, so insert them again next time
           del self._ids[seq]
@@ -673,8 +683,7 @@ class _Writer:
     if self._failing:
       self._failing = False
       cloudlog.info("device_history: writing again")
-    if trim:
-      self._last_trim = time.monotonic()
+    self._added += len(self._rows) + len(inserted)
     for seq, values in self._sessions.items():
       if values["end_reason"] is not None:  # finished; it won't be sent again
         self._ids.pop(seq, None)
@@ -686,6 +695,8 @@ class _Writer:
     if not self._failing:  # one line per outage, not one per retry
       self._failing = True
       cloudlog.error(f"device_history: write failed, will retry: {error!r}")
+    if _is_full(error):
+      self._last_trim = None  # trim before the retry
     if _is_corrupt(error):
       self._set_aside_corrupt()
 
@@ -811,21 +822,24 @@ def _read_connection(db_path: str) -> sqlite3.Connection | None:
   return db
 
 
+class HistoryUnreadable(Exception):
+  """The database exists but can't be read (damaged, locked, no permission)."""
+
+
 def read_history(days: float, db_path: str | None = None, now: float | None = None, include_samples: bool = True,
                  metric: str = "battery") -> dict:
   """Samples and sessions that ended within the last `days` days (open sessions included), oldest first, without rows
   stamped in the future (a clock that was ahead once). Samples carry only the columns of `metric` ("battery" or
-  "thermal"); sessions carry everything. Any database problem reads as no history."""
+  "thermal"); sessions carry everything. No database yet is an empty history; one that can't be read raises HistoryUnreadable."""
   columns = METRIC_SAMPLE_COLUMNS[metric]
   now = time.time() if now is None else now  # noqa: TID251
   since, until = now - days * 86400, now + FUTURE_SLACK_S
-  empty = {"samples": [], "sessions": []}
   try:
     db = _read_connection(db_path or default_db_path())
-  except (sqlite3.Error, OSError):
-    return empty
+  except (sqlite3.Error, OSError) as e:
+    raise HistoryUnreadable(str(e)) from e
   if db is None:
-    return empty
+    return {"samples": [], "sessions": []}
   try:
     samples = []
     if include_samples:
@@ -833,8 +847,8 @@ def read_history(days: float, db_path: str | None = None, now: float | None = No
                            (since, until)).fetchall()
     sessions = db.execute("SELECT * FROM sessions WHERE (end_ts >= ? OR end_reason IS NULL) AND start_ts <= ? ORDER BY start_ts",
                           (since, until)).fetchall()
-  except (sqlite3.Error, OSError):
-    return empty
+  except (sqlite3.Error, OSError) as e:
+    raise HistoryUnreadable(str(e)) from e
   finally:
     db.close()
   return {

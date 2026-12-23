@@ -1,10 +1,10 @@
 import { GxState } from "./state.js"
 import { GxNotice } from "./notice.js"
 import { WikiHelp } from "./wiki-help.js"
-import { HistoryChart, downsample } from "./history-chart.js"
+import { HistoryChart, downsample, findBreaks } from "./history-chart.js"
 
 export const RANGES = [{ days: 7, label: "7 days" }, { days: 30, label: "30 days" }, { days: 90, label: "90 days" }]
-const BUCKET_S = 600
+const OFF_GAP_S = 900 // the recorder writes a row every 10 minutes while it runs; nothing for longer means it was off
 const MAX_POINTS = 400
 const END_REASONS = { ignition: "Ignition", shutdown: "Shutdown", low_voltage: "Low voltage", unknown: "Unclear" }
 
@@ -51,18 +51,20 @@ const withMark = (park, key) => num(park[key]) !== null
 
 export function batteryModel(history, range) {
   const rows = history.samples.filter((s) => num(s.v_mean) !== null).map((s) => ({ t: mid(s), mid: s.v_mean, lo: s.v_min, hi: s.v_max }))
-  const binned = downsample(rows, range.from, range.to, MAX_POINTS)
-  const gap = Math.max(BUCKET_S * 2.5, (range.to - range.from) / MAX_POINTS * 3)
+  const breaks = findBreaks(history.samples, OFF_GAP_S)
+  const binned = downsample(rows, range.from, range.to, MAX_POINTS, breaks)
   const marks = [["v_at_1h", "1 h", "var(--secondary)"], ["v_at_3h", "3 h", "var(--primary)"], ["v_at_6h", "6 h", "var(--warning)"]]
   const ordered = [...parks(history)].sort((a, b) => a.start_ts - b.start_ts)
   const latest = [...ordered].reverse().find((p) => withMark(p, "v_at_1h") || withMark(p, "v_at_3h") || withMark(p, "v_at_6h"))
-  const lowest = history.samples.map((s) => num(s.v_min)).filter((v) => v !== null)
+  const latestMark = latest && [[3, latest.v_at_3h], [1, latest.v_at_1h], [6, latest.v_at_6h]].find(([, v]) => num(v) !== null)
+  // Parked only: starting the engine pulls the voltage far below the cutoff for a moment, which says nothing about it
+  const lowest = history.samples.filter((s) => s.onroad === false).map((s) => num(s.v_min)).filter((v) => v !== null)
   return {
     series: [{ key: "mean", label: "Average", color: "var(--primary)", points: binned.map((r) => [r.t, r.mid]) }],
-    band: binned.map((r) => [r.t, r.lo, r.hi]), gap,
+    band: binned.map((r) => [r.t, r.lo, r.hi]), breaks,
     restSeries: marks.map(([key, label, color]) => ({ key, label: `After ${label}`, color, dots: true,
       points: ordered.filter((p) => withMark(p, key)).map((p) => [(p.rest_start_ts ?? p.start_ts) + { v_at_1h: 3600, v_at_3h: 10800, v_at_6h: 21600 }[key], p[key]]) })).filter((s) => s.points.length),
-    latest, lowest: lowest.length ? Math.min(...lowest) : null,
+    latest, latestHours: latestMark?.[0] ?? null, latestVolts: latestMark?.[1] ?? null, lowest: lowest.length ? Math.min(...lowest) : null,
     parkCount: ordered.length, driveCount: history.sessions.length - ordered.length,
     overallMean: mean(rows.map((r) => r.mid)),
   }
@@ -70,10 +72,10 @@ export function batteryModel(history, range) {
 
 export function thermalModel(history, range) {
   const rows = history.samples.filter((s) => num(s.soc_mean) !== null).map((s) => ({ t: mid(s), mid: s.soc_mean, lo: s.soc_mean, hi: num(s.soc_max) ?? s.soc_mean }))
-  const binned = downsample(rows, range.from, range.to, MAX_POINTS)
-  const gap = Math.max(BUCKET_S * 2.5, (range.to - range.from) / MAX_POINTS * 3)
+  const breaks = findBreaks(history.samples, OFF_GAP_S)
+  const binned = downsample(rows, range.from, range.to, MAX_POINTS, breaks)
   const intake = history.samples.filter((s) => num(s.intake_mean) !== null).map((s) => ({ t: mid(s), mid: s.intake_mean, lo: s.intake_mean, hi: s.intake_mean }))
-  const intakeBinned = downsample(intake, range.from, range.to, MAX_POINTS)
+  const intakeBinned = downsample(intake, range.from, range.to, MAX_POINTS, breaks)
   const ordered = [...parks(history)].sort((a, b) => a.start_ts - b.start_ts)
   const peaks = history.sessions.map((s) => num(s.soc_max)).filter((v) => v !== null)
   const parkPeaks = ordered.map((p) => num(p.soc_max)).filter((v) => v !== null)
@@ -83,7 +85,7 @@ export function thermalModel(history, range) {
       { key: "mean", label: "SoC average", color: "var(--primary)", points: binned.map((r) => [r.t, r.mid]) },
       ...(intakeBinned.length ? [{ key: "intake", label: "Cabin air", color: "var(--secondary)", points: intakeBinned.map((r) => [r.t, r.mid]) }] : []),
     ],
-    band: binned.map((r) => [r.t, r.lo, r.hi]), gap,
+    band: binned.map((r) => [r.t, r.lo, r.hi]), breaks,
     parkSeries: [
       { key: "soc", label: "Peak SoC", color: "var(--error)", dots: true, points: ordered.filter((p) => num(p.soc_max) !== null).map((p) => [p.start_ts, p.soc_max]) },
       { key: "intake", label: "Peak cabin air", color: "var(--secondary)", dots: true, points: ordered.filter((p) => num(p.intake_max) !== null).map((p) => [p.start_ts, p.intake_max]) },
@@ -120,7 +122,13 @@ export const DeviceHistory = {
   methods: {
     volts, degrees, duration, endReason,
     date(seconds) { return new Date(seconds * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) },
-    pick(metric, days) { if (metric !== this.metric || days !== this.days) { this.metric = metric; this.days = days; this.load() } },
+    pick(metric, days) {
+      if (metric === this.metric && days === this.days && this.status !== "unavailable") return
+      if (metric !== this.metric) this.history = null // the other metric's rows lack these columns
+      this.metric = metric
+      this.days = days
+      this.load()
+    },
     async load() {
       this.generation++
       const generation = this.generation
@@ -160,8 +168,8 @@ export const DeviceHistory = {
         <template v-else>
           <p class="gx-note">Showing {{ spanDays }} {{ spanDays === 1 ? 'day' : 'days' }} of recorded data. Gaps are times the device was off. The oldest data is dropped automatically.</p>
           <div v-if="metric === 'battery'" class="gx-history__tiles">
-            <section class="gx-card gx-monitor__metric"><span>Latest resting voltage</span><strong>{{ model.latest ? volts(model.latest.v_at_3h ?? model.latest.v_at_1h ?? model.latest.v_at_6h) : '—' }}</strong><small>{{ model.latest ? 'Parked ' + date(model.latest.start_ts) : 'No completed park yet' }}</small></section>
-            <section class="gx-card gx-monitor__metric"><span>Lowest voltage</span><strong>{{ volts(model.lowest) }}</strong><small>Cutoff {{ history.cutoffV.toFixed(1) }} V</small></section>
+            <section class="gx-card gx-monitor__metric"><span>Latest resting voltage</span><strong>{{ volts(model.latestVolts) }}</strong><small>{{ model.latest ? 'After ' + model.latestHours + ' h at rest, parked ' + date(model.latest.start_ts) : 'No park of an hour or more yet' }}</small></section>
+            <section class="gx-card gx-monitor__metric"><span>Lowest parked voltage</span><strong>{{ volts(model.lowest) }}</strong><small>Cutoff {{ history.cutoffV.toFixed(1) }} V</small></section>
             <section class="gx-card gx-monitor__metric"><span>Parks</span><strong>{{ model.parkCount }}</strong><small>{{ model.driveCount }} {{ model.driveCount === 1 ? 'drive' : 'drives' }}</small></section>
           </div>
           <div v-else class="gx-history__tiles">
@@ -170,21 +178,21 @@ export const DeviceHistory = {
             <section class="gx-card gx-monitor__metric"><span>Over parked limit</span><strong>{{ hotMinutes }} min</strong><small>Mean self-heating {{ model.selfHeat === null ? '—' : model.selfHeat.toFixed(1) + ' °C' }}</small></section>
           </div>
           <section class="gx-card gx-history__chart" v-if="metric === 'battery'">
-            <HistoryChart title="Battery voltage (range and average)" :series="model.series" :band="model.band" :lines="batteryLines" :include="[history.cutoffV]" :from="range.from" :to="range.to" unit=" V" :max-gap="model.gap" />
+            <HistoryChart title="Battery voltage (range and average)" :series="model.series" :band="model.band" :lines="batteryLines" :include="[history.cutoffV]" :from="range.from" :to="range.to" unit=" V" :breaks="model.breaks" />
           </section>
           <section class="gx-card gx-history__chart" v-if="metric === 'battery' && model.restSeries.length">
-            <HistoryChart title="Resting voltage after parking" :series="model.restSeries" :lines="batteryLines" :include="[history.cutoffV]" :from="range.from" :to="range.to" unit=" V" :max-gap="1e12" />
-            <p class="gx-note">Voltage 1, 3 and 6 hours after the car was switched off, with the device's own load included. A lower value than before can mean an aging battery or a parasitic drain.</p>
+            <HistoryChart title="Resting voltage after parking" :series="model.restSeries" :lines="batteryLines" :include="[history.cutoffV]" :from="range.from" :to="range.to" unit=" V" :reach="1e12" />
+            <p class="gx-note">Voltage 1, 3 and 6 hours after the car was switched off (or after the last charge while parked), with the device's own load included. A lower value than before can mean an aging battery or a parasitic drain.</p>
           </section>
           <section class="gx-card gx-history__chart" v-if="metric === 'thermal'">
-            <HistoryChart title="Device temperature (average and peak)" :series="model.series" :band="model.band" :lines="thermalLines" :from="range.from" :to="range.to" unit=" °C" :decimals="1" :max-gap="model.gap" />
+            <HistoryChart title="Device temperature (average and peak)" :series="model.series" :band="model.band" :lines="thermalLines" :from="range.from" :to="range.to" unit=" °C" :decimals="1" :breaks="model.breaks" />
           </section>
           <section class="gx-card gx-history__chart" v-if="metric === 'thermal' && model.parkSeries.length">
-            <HistoryChart title="Peak temperature of each park" :series="model.parkSeries" :lines="thermalLines" :from="range.from" :to="range.to" unit=" °C" :decimals="1" :max-gap="1e12" />
-            <p class="gx-note">The fan is limited to {{ history.limits.parkedFanCapPct ?? 30 }}% while the car is off, so a hot cabin heats the device more than driving does.</p>
+            <HistoryChart title="Peak temperature of each park" :series="model.parkSeries" :lines="thermalLines" :from="range.from" :to="range.to" unit=" °C" :decimals="1" :reach="1e12" />
+            <p class="gx-note">The fan is limited to {{ history.limits.parkedFanCapPct ?? 30 }}% while the car is off.</p>
           </section>
           <section class="gx-card gx-history__table" tabindex="0" aria-label="Recent drives and parks; scroll horizontally for more columns">
-            <table v-if="metric === 'battery'"><thead><tr><th>Start</th><th>Type</th><th>Length</th><th>Start</th><th>End</th><th>1 h</th><th>3 h</th><th>6 h</th><th>Ended</th></tr></thead>
+            <table v-if="metric === 'battery'"><thead><tr><th>Start</th><th>Type</th><th>Length</th><th>Start V</th><th>End V</th><th>1 h</th><th>3 h</th><th>6 h</th><th>Ended</th></tr></thead>
             <tbody><tr v-for="s in recent" :key="s.id"><td>{{ date(s.start_ts) }}</td><td>{{ s.kind === 'park' ? 'Park' : 'Drive' }}</td><td>{{ duration(s.end_ts - s.start_ts) }}</td><td>{{ volts(s.v_start) }}</td><td>{{ volts(s.v_end) }}</td><td>{{ s.kind === 'park' ? volts(s.v_at_1h) : '' }}</td><td>{{ s.kind === 'park' ? volts(s.v_at_3h) : '' }}</td><td>{{ s.kind === 'park' ? volts(s.v_at_6h) : '' }}</td><td>{{ endReason(s) }}</td></tr></tbody></table>
             <table v-else><thead><tr><th>Start</th><th>Type</th><th>Length</th><th>Peak SoC</th><th>Average SoC</th><th>Cabin air</th><th>Over limit</th><th>Ended</th></tr></thead>
             <tbody><tr v-for="s in recent" :key="s.id"><td>{{ date(s.start_ts) }}</td><td>{{ s.kind === 'park' ? 'Park' : 'Drive' }}</td><td>{{ duration(s.end_ts - s.start_ts) }}</td><td>{{ degrees(s.soc_max) }}</td><td>{{ degrees(s.soc_mean) }}</td><td>{{ degrees(s.intake_mean) }}</td><td>{{ duration(s.s_hot) }}</td><td>{{ endReason(s) }}</td></tr></tbody></table>

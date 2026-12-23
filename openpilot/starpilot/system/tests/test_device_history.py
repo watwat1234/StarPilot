@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import sqlite3
 import subprocess
@@ -232,6 +233,26 @@ def test_restart_within_gap_resumes_session(db_path):
   assert park["v_min"] == pytest.approx(12.3)
 
 
+@pytest.mark.parametrize("gap_s, sessions", [
+  (0.0, 1), (dh.RESUME_GAP_S - 1, 1), (dh.RESUME_GAP_S + 1, 2), (-60.0, 2),  # the last: a clock that went back
+])
+def test_only_a_short_gap_resumes_a_session(db_path, gap_s, sessions):
+  feed(make_monitor(db_path), 0.0, 1201, 12500, False)
+  (first,) = rows(db_path, "sessions")
+  feed(make_monitor(db_path, wall_base=first["end_ts"] + gap_s), 0.0, 601, 12300, False)
+  parks = rows(db_path, "sessions")
+  assert len(parks) == sessions
+  assert parks[0]["end_reason"] == (None if sessions == 1 else "unknown")
+
+
+def test_pending_buckets_are_bounded_while_the_clock_is_invalid(db_path, monkeypatch):
+  monkeypatch.setattr(dh, "MAX_PENDING_BUCKETS", 5)
+  monitor = make_monitor(db_path, clock_valid=lambda: False)
+  t = feed(monitor, 0.0, 9 * 601, 12400, False)
+  assert len(monitor._pending) == 5
+  assert monitor._pending[-1].start > t - 3 * 601  # the newest are the ones kept
+
+
 def test_update_does_not_wait_for_a_slow_write(db_path, monkeypatch):
   gate = threading.Event()
   write = dh._Writer._write
@@ -318,6 +339,16 @@ def test_thermal_bucket_aggregates(db_path):
   assert 1500 < sample["fan_rpm_mean"] < 1510
   assert sample["s_hot"] == pytest.approx(1.0)  # 0.5 s per reading
   assert sample["s_overheated"] == pytest.approx(1.0)
+
+
+def test_hot_and_overheated_are_counted_apart(db_path):
+  monitor = make_monitor(db_path)
+  t = feed(monitor, 0.0, 60, 12500, False, thermal=dataclasses.replace(WARM, hot=True, overheated=False))
+  t = feed(monitor, t, 20, 12500, False, thermal=dataclasses.replace(WARM, hot=False, overheated=True))
+  finish(monitor, t)
+  (park,) = rows(db_path, "sessions")
+  assert park["s_hot"] == pytest.approx(60, abs=1)
+  assert park["s_overheated"] == pytest.approx(20, abs=1)
 
 
 def test_missing_zones_stay_null(db_path):
@@ -665,12 +696,42 @@ def test_retention_keeps_the_newest_rows_by_count(db_path, monkeypatch):
     t = feed(monitor, t, 601, 12400 + i, i % 2 == 1)
 
   samples = rows(db_path, "samples")
-  assert len(samples) == 2
+  assert len(samples) <= 4  # the trim runs before each insert: the cap, plus the newest hand-over
   assert samples[-1]["v_mean"] == pytest.approx(12.405 - 0.001, abs=0.01)
   sessions = rows(db_path, "sessions")
   finished = [s for s in sessions if s["end_reason"] is not None]
-  assert len(finished) <= 2
+  assert len(finished) <= 4
   assert sessions[-1]["end_reason"] is None  # the open session is never trimmed
+
+
+def test_retention_follows_the_rows_added_not_only_the_time(db_path, monkeypatch):
+  monkeypatch.setattr(dh, "MAX_SAMPLE_ROWS", 4)
+  monkeypatch.setattr(dh, "MAX_SESSION_ROWS", 4)
+  monkeypatch.setattr(dh, "TRIM_ROWS", 6)
+  monitor = make_monitor(db_path)
+  t = 0.0
+  for i in range(60):  # an ignition edge every 61 s: an hour, far less than TRIM_INTERVAL_S
+    t = feed(monitor, t, 61, 12400, i % 2 == 1)
+    # the cap, plus the rows that trigger a trim, plus one hand-over
+    assert len(rows(db_path, "samples")) <= 4 + 6 + 3
+    assert len(rows(db_path, "sessions")) <= 4 + 6 + 3
+
+
+def test_a_full_database_trims_and_goes_on(db_path, monkeypatch):
+  monkeypatch.setattr(dh, "MAX_DB_PAGES", 12)
+  monkeypatch.setattr(dh, "MAX_SAMPLE_ROWS", 20)  # room for these, but not for the 400 fed below
+  failed = []
+  real = dh._Writer._failed
+  monkeypatch.setattr(dh._Writer, "_failed", lambda self, error: (failed.append(str(error)), real(self, error))[1])
+  monitor = make_monitor(db_path)
+  t = 0.0
+  for _ in range(400):
+    t = feed(monitor, t, 601, 12400, False, thermal=WARM)
+  assert failed and all("full" in error for error in failed)  # the size cap was hit
+  samples = rows(db_path, "samples")
+  assert samples[-1]["ts_end"] >= WALL0 + t - 3 * 601  # and it still records
+  assert all(b["ts_start"] == pytest.approx(a["ts_end"], abs=1) for a, b in zip(samples, samples[1:], strict=False))  # no hole
+  assert os.path.getsize(db_path) <= 12 * 4096
 
 
 def test_a_wrong_clock_cannot_delete_history(db_path, monkeypatch):
@@ -716,12 +777,15 @@ def test_readers_ignore_rows_from_the_future(db_path):
 def test_reader_is_read_only_and_survives_a_bad_file(db_path, tmp_path):
   feed(make_monitor(db_path), 0.0, 601, 12400, False)
   db = dh._read_connection(db_path)
-  with pytest.raises(sqlite3.OperationalError):
-    db.execute("DELETE FROM samples")
+  for statement in ("DELETE FROM samples", "INSERT INTO samples (ts_start, ts_end, onroad) VALUES (1, 2, 0)", "CREATE TABLE x (a)"):
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+      db.execute(statement)
+  assert db.execute("PRAGMA query_only").fetchone()[0] == 1
   db.close()
   bad = tmp_path / "bad.db"
   bad.write_bytes(b"this is not a database" * 100)
-  assert read_history(7, db_path=str(bad)) == {"samples": [], "sessions": []}
+  with pytest.raises(dh.HistoryUnreadable):
+    read_history(7, db_path=str(bad))
   assert read_history(7, db_path=str(tmp_path / "missing" / "x.db")) == {"samples": [], "sessions": []}
 
 

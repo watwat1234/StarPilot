@@ -33,14 +33,28 @@ export function formatTick(t, span) {
   return d.toLocaleDateString([], { month: "short", day: "numeric" })
 }
 
-// Merge rows into at most `bins` columns across [from, to] so a long range stays light to draw. Band and mean survive:
-// min of the lows, max of the highs, mean of the means.
-export function downsample(rows, from, to, bins) {
+// Where the device was off: the middle of every stretch longer than `minGap` seconds that no row covers, ascending.
+// Taken from the raw rows, so a long range shows the same gaps as a short one.
+export function findBreaks(rows, minGap) {
+  const out = []
+  let end = null
+  for (const row of [...rows].sort((a, b) => a.ts_start - b.ts_start)) {
+    if (end !== null && row.ts_start - end > minGap) out.push((end + row.ts_start) / 2)
+    end = Math.max(end ?? row.ts_end, row.ts_end)
+  }
+  return out
+}
+
+// Merge rows into columns, `bins` of them across [from, to], so a long range stays light to draw. Rows on either side
+// of a break are never merged. Band and mean survive: min of the lows, max of the highs, mean of the means.
+export function downsample(rows, from, to, bins, breaks = []) {
   if (rows.length <= bins) return rows
   const width = (to - from) / bins || 1
   const out = []
   let current = null
+  let next = 0
   for (const row of rows) {
+    while (next < breaks.length && breaks[next] < row.t) { next++; current = null }
     const index = Math.min(bins - 1, Math.floor((row.t - from) / width))
     if (current?.index !== index) { current = { index, n: 0, t: 0, lo: Infinity, hi: -Infinity, mid: 0 }; out.push(current) }
     current.n++
@@ -52,12 +66,15 @@ export function downsample(rows, from, to, bins) {
   return out.map((c) => ({ t: c.t / c.n, mid: c.mid / c.n, lo: c.lo, hi: c.hi }))
 }
 
-// Break a line wherever the device was off (the gap between points is longer than maxGap seconds).
-export function segments(points, maxGap) {
+// Split a line at the breaks (see findBreaks).
+export function segments(points, breaks) {
   const out = []
   let run = []
+  let next = 0
   for (const point of points) {
-    if (run.length && point[0] - run.at(-1)[0] > maxGap) { out.push(run); run = [] }
+    let split = false
+    while (next < breaks.length && breaks[next] < point[0]) { next++; split = true }
+    if (split && run.length) { out.push(run); run = [] }
     run.push(point)
   }
   if (run.length) out.push(run)
@@ -67,7 +84,7 @@ export function segments(points, maxGap) {
 const fixed = (n) => (Math.round(n * 10) / 10).toString()
 
 // series: [{ key, label, color, points: [[t, v]], dots }], band: [[t, lo, hi]], lines: [{ y, label, tone }]
-export function buildChart({ width, height, from, to, series, band = [], lines = [], include = [], maxGap = 1500, format = (v) => String(+v.toFixed(2)) }) {
+export function buildChart({ width, height, from, to, series, band = [], lines = [], include = [], breaks = [], format = (v) => String(+v.toFixed(2)) }) {
   const pad = { left: 44, right: 10, top: 10, bottom: 22 }
   const values = [...include, ...lines.map((l) => l.y), ...series.flatMap((s) => s.points.map((p) => p[1])), ...band.flatMap((b) => [b[1], b[2]])]
     .filter(Number.isFinite)
@@ -80,8 +97,9 @@ export function buildChart({ width, height, from, to, series, band = [], lines =
   const span = to - from || 1
   const x = (t) => pad.left + ((t - from) / span) * (width - pad.left - pad.right)
   const y = (v) => pad.top + (1 - (v - lo) / (hi - lo)) * (height - pad.top - pad.bottom)
-  const path = (run) => run.map((p, i) => `${i ? "L" : "M"}${fixed(x(p[0]))} ${fixed(y(p[1]))}`).join("")
-  const bandPaths = segments(band.map((b) => [b[0], b[1], b[2]]), maxGap).map((run) =>
+  // a run of one point is drawn as a zero-length line, which the round line caps show as a dot
+  const path = (run) => (run.length === 1 ? [run[0], run[0]] : run).map((p, i) => `${i ? "L" : "M"}${fixed(x(p[0]))} ${fixed(y(p[1]))}`).join("")
+  const bandPaths = segments(band.map((b) => [b[0], b[1], b[2]]), breaks).map((run) =>
     `${run.map((p, i) => `${i ? "L" : "M"}${fixed(x(p[0]))} ${fixed(y(p[2]))}`).join("")}${[...run].reverse().map((p) => `L${fixed(x(p[0]))} ${fixed(y(p[1]))}`).join("")}Z`)
   return {
     width, height, pad, from, to, x, y,
@@ -91,7 +109,7 @@ export function buildChart({ width, height, from, to, series, band = [], lines =
     lines: lines.map((l) => ({ ...l, y: y(l.y) })),
     series: series.map((s) => ({
       ...s,
-      path: s.dots ? "" : segments(s.points, maxGap).map(path).join(""),
+      path: s.dots ? "" : segments(s.points, breaks).map(path).join(""),
       dots: s.dots ? s.points.map((p) => ({ cx: x(p[0]), cy: y(p[1]) })) : s.points.length === 1 ? [{ cx: x(s.points[0][0]), cy: y(s.points[0][1]) }] : [],
     })),
   }
@@ -114,7 +132,7 @@ export const HistoryChart = {
     title: { type: String, required: true }, series: { type: Array, required: true }, band: { type: Array, default: () => [] },
     lines: { type: Array, default: () => [] }, include: { type: Array, default: () => [] }, from: { type: Number, required: true },
     to: { type: Number, required: true }, unit: { type: String, default: "" }, decimals: { type: Number, default: 2 },
-    maxGap: { type: Number, default: 1500 }, height: { type: Number, default: 220 },
+    breaks: { type: Array, default: () => [] }, reach: { type: Number, default: 1500 }, height: { type: Number, default: 220 },
   },
   data: () => ({ width: 640, hover: null }),
   mounted() {
@@ -126,7 +144,7 @@ export const HistoryChart = {
   computed: {
     model() {
       return buildChart({ width: this.width, height: this.height, from: this.from, to: this.to, series: this.series, band: this.band,
-        lines: this.lines, include: this.include, maxGap: this.maxGap })
+        lines: this.lines, include: this.include, breaks: this.breaks })
     },
     readout() {
       if (!this.hover) return ""
@@ -141,7 +159,7 @@ export const HistoryChart = {
       const px = ((event.clientX - box.left) / box.width) * this.width
       const m = this.model
       const t = m.from + ((px - m.pad.left) / (this.width - m.pad.left - m.pad.right)) * (m.to - m.from)
-      const found = nearest(this.series, t, Math.max(this.maxGap, (m.to - m.from) / 40))
+      const found = nearest(this.series, t, Math.max(this.reach, (m.to - m.from) / 40))
       this.hover = found.length ? found : null
     },
     leave() { this.hover = null },

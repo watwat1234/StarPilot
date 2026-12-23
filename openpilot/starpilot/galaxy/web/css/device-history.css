@@ -1,0 +1,30 @@
+.gx-history { display: flex; flex-direction: column; gap: var(--sp-4, 16px); }
+.gx-history__controls { display: flex; flex-wrap: wrap; gap: var(--sp-3, 12px); align-items: center; }
+.gx-history__tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.gx-history__chart { padding: 16px; margin: 0; min-width: 0; }
+.gx-history__chart .gx-note { margin: 8px 0 0; }
+.gx-history__table { padding: 8px 16px; margin: 0; overflow-x: auto; }
+.gx-history__table table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm, 14px); white-space: nowrap; }
+.gx-history__table th, .gx-history__table td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--glass-border); }
+.gx-history__table th { color: var(--text-muted); font-weight: 600; }
+.gx-hchart { position: relative; min-width: 0; }
+.gx-hchart svg { display: block; width: 100%; touch-action: pan-y; }
+.gx-hchart svg text { fill: var(--text-muted); font-size: 11px; }
+.gx-hchart__grid line { stroke: var(--glass-border); stroke-width: 1; }
+.gx-hchart__band { fill: var(--series, var(--primary)); opacity: .18; stroke: none; }
+.gx-hchart__line { fill: none; stroke: var(--series, var(--primary)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.gx-hchart__dot { fill: var(--series, var(--primary)); stroke: var(--surface-container-high); stroke-width: 1.5; }
+.gx-hchart__cursor { stroke: var(--outline); stroke-width: 1; }
+.gx-hchart__ref { stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+.gx-hchart__ref--warning { stroke: var(--warning); }
+.gx-hchart__ref--danger, .gx-hchart__ref--error { stroke: var(--error); }
+.gx-hchart__legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: var(--fs-sm, 13px); color: var(--text-muted); }
+.gx-hchart__legend span { display: inline-flex; align-items: center; gap: 6px; }
+.gx-hchart__legend i { width: 14px; height: 3px; border-radius: 2px; background: var(--series, var(--primary)); }
+.gx-hchart__legend i.gx-hchart__swatch--dots { width: 8px; height: 8px; border-radius: 50%; }
+.gx-hchart__readout { margin-top: 4px; min-height: 1.4em; font-size: var(--fs-sm, 13px); color: var(--text-muted); }
+@media (max-width: 600px) {
+  .gx-history__tiles { grid-template-columns: 1fr; gap: 8px; }
+  .gx-history__chart { padding: 12px 8px; }
+  .gx-history__controls .gx-tabs { flex-wrap: wrap; }
+}

@@ -273,8 +273,7 @@ def test_cache_from_another_car_tune_or_learner_version(params):
 
 
 def test_cache_from_another_learner_version(params):
-  cp = cp_for(IONIQ)
-  save_car(params, cp)
+  cp = cp_for(IONIQ)  # no saved car, so only the version can tell
   save_cache(params, learned_event(cp, FULL))
   assert rows(params, cp)['State'] == 'Learned (100%)'
   save_cache(params, learned_event(cp, FULL, version=torqued.VERSION + 1))

@@ -12,6 +12,7 @@ import numpy as np
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.soundd import ALERT_VOLUME_KEYS, CRITICAL_MAX, AudibleAlert, Soundd, sound_list
 from openpilot.starpilot.audio.alert_volume import AUTO, SPECS, VOLUMES, effective_volume, read_volume
+from openpilot.starpilot.audio.departure_sound import DEPARTURE_SOUND
 from openpilot.starpilot.ui import sounds_compact
 from openpilot.starpilot.ui.feature_settings_state import (
   feature_row_top, FeatureInput, FeatureSettingsRequest, FeatureUiAction, row_change, value_buttons, value_done_rect,
@@ -520,7 +521,8 @@ class SoundsSettingsTests(unittest.TestCase):
       sound.current_alert = alert
       sound.current_sound = alert
       sound.current_sound_frame = 0
-      np.testing.assert_array_equal(sound.get_sound_data(2), waveform * 0.17)
+      expected = 0.5 if alert == DEPARTURE_SOUND else 0.17
+      np.testing.assert_array_equal(sound.get_sound_data(2), waveform * expected)
     # The existing timeout path produces the same immediate-warning alert.
     sound.current_alert = AudibleAlert.none
     sound.current_sound = AudibleAlert.none

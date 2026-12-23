@@ -1,5 +1,6 @@
 """Torque learner section: each state is told apart, against torqued's and the controller's own rules."""
 import http.client
+import inspect
 import json
 import os
 from pathlib import Path
@@ -257,8 +258,12 @@ def test_quick_mode_is_graded_with_its_own_minimums(params):
   cp = cp_for(IONIQ)
   save_car(params, cp)
   counts = [9, 30, 50, 200, 200, 50, 30, 10]
-  points_done = sum(counts) / torqued.MIN_POINTS_TOTAL_QLOG * 100
-  save_cache(params, learned_event(cp, counts, calPerc=int((min(points_done, 100) + 90) / 2)))
+  # What a decimated torqued would have saved: its own class and minimums (the Ioniq branch also excuses the outer buckets).
+  options = {'allow_empty_buckets': True} if 'allow_empty_buckets' in inspect.signature(torqued.TorqueBuckets).parameters else {}
+  quick = torqued.TorqueBuckets(torqued.STEER_BUCKET_BOUNDS, torqued.MIN_BUCKET_POINTS / 10, torqued.MIN_POINTS_TOTAL_QLOG,
+                                torqued.POINTS_PER_BUCKET, 3, **options)
+  quick.load_points(points_for(counts))
+  save_cache(params, learned_event(cp, counts, calPerc=quick.get_valid_percent()))
   result = rows(params, cp)
   assert result['Quick mode'].startswith('On, needs a tenth of the points')
   assert result['Total points'] == '579 of 600 points'

@@ -149,23 +149,31 @@ def feed(controls, timestamp, tick, *, active=True, enabled=True, fault=False, o
 
 class LaneRuntimeTests(unittest.TestCase):
   def test_two_lines_do_not_add_curvature_that_opposes_current_spacing_goal(self):
-    with OpenpilotPrefix(), mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
-         mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
-      params = Params()
-      publish_corolla_params(params)
-      params.put_bool('LaneCentering', True, block=True)
-      params.put('LaneCenteringE2EAuthority', 0., block=True)
-      controls = Controls()
-      m = model(left=-1.8, right=1.8, path=-.5)
-      with mock.patch(f'{__name__}.model', return_value=m):
-        for tick in range(100):
-          feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
-          controls.state_control()
-      assert controls.last_lane_centering_result is not None
-      assert controls.last_lane_centering_result is not None
-      self.assertEqual(controls.last_lane_centering_result.correction, 0.)
-      self.assertEqual(controls.lane_centering_applied, 0.)
-      self.assertAlmostEqual(controls.desired_curvature, .0002)
+    # wat: limit_tracking now uses model.position as the nominal path, so an off-center model plan
+    # (path=-0.5 in a centered lane) receives a centering correction, while a centered plan stays at 0.
+    for path_y, expect_positive in ((-.5, True), (0., False)):
+      with self.subTest(path_y=path_y), OpenpilotPrefix(), \
+           mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
+           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+        params = Params()
+        publish_corolla_params(params)
+        params.put_bool('LaneCentering', True, block=True)
+        params.put('LaneCenteringE2EAuthority', 0., block=True)
+        controls = Controls()
+        m = model(left=-1.8, right=1.8, path=path_y)
+        with mock.patch(f'{__name__}.model', return_value=m):
+          for tick in range(100):
+            feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
+            controls.state_control()
+        assert controls.last_lane_centering_result is not None
+        if expect_positive:
+          self.assertGreater(controls.last_lane_centering_result.correction, 0.)
+          self.assertGreater(controls.lane_centering_applied, 0.)
+          self.assertGreater(controls.desired_curvature, .0002)
+        else:
+          self.assertEqual(controls.last_lane_centering_result.correction, 0.)
+          self.assertEqual(controls.lane_centering_applied, 0.)
+          self.assertAlmostEqual(controls.desired_curvature, .0002)
 
   def test_receive_queued_state_before_control_without_extending_old_input(self):
     from openpilot.starpilot.lateral.tests.test_lane_centering import single
@@ -222,11 +230,14 @@ class LaneRuntimeTests(unittest.TestCase):
       self.assertFalse(host.inputs_need_refresh(frame, now_ns=now))
 
   def test_single_line_recovers_between_brief_refusals_without_retaining_output(self):
+    from dataclasses import replace
     from openpilot.starpilot.lateral.tests.test_lane_centering import single
     for missing_right, sign in ((True, 1), (False, -1)):
       with self.subTest(missing_right=missing_right), OpenpilotPrefix(), \
            mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
-           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+           mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'), \
+           mock.patch('openpilot.starpilot.lateral.lane_runtime.read_settings',  # wat: 0.11 s recovery tests unsmoothed tracker
+                      side_effect=lambda p, _r=read_settings: replace(_r(p), smoothing=False)):
         params = Params()
         publish_corolla_params(params)
         params.put_bool('LaneCentering', True, block=True)
@@ -263,7 +274,7 @@ class LaneRuntimeTests(unittest.TestCase):
         m = single(missing_right=missing_right, line=-1.64, edge=10.)
         m.laneLineStds[1 if missing_right else 2] = .02
         with mock.patch(f'{__name__}.model', return_value=m):
-          for tick in range(100):
+          for tick in range(250):  # wat: allow weave-damping tau to cross 0.04 m deadband
             feed(controls, 1_000_000_000 + tick * 10_000_000, tick)
             controls.state_control()
         self.assertGreater(sign * controls.lane_centering_applied, 0.)
@@ -1218,3 +1229,22 @@ class LaneRuntimeTests(unittest.TestCase):
         self.assertFalse(command.longActive)
       assert controls.last_lane_centering_result is not None
       self.assertGreater(controls.last_lane_centering_result.correction, 0.0)
+
+  def test_weave_damping_always_on_and_aego_wired(self):
+    # wat: verify read_settings enables smoothing (fallback False) and Controls forwards CS.aEgo.
+    with OpenpilotPrefix(), mock.patch.dict(os.environ, {'AOL_REPLAY_RUNTIME': '0', 'REPLAY': '1'}), \
+         mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+      params = Params()
+      publish_corolla_params(params)
+      params.put_bool('LaneCentering', True, block=True)
+      self.assertTrue(read_settings(params).smoothing)
+      params.put('LaneCenteringStrength', float('nan'), block=True)
+      self.assertFalse(read_settings(params).smoothing)
+      params.put('LaneCenteringStrength', 1.0, block=True)
+      controls = Controls()
+      feed(controls, 1_000_000_000, 0)
+      cs = controls.sm['carState'].as_builder()
+      cs.aEgo = -2.5
+      controls.sm.data['carState'] = cs.as_reader()
+      controls.state_control()
+      self.assertAlmostEqual(controls.lane_centering_controller._smoothing_fast, 1.0, places=9)

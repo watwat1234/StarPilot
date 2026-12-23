@@ -724,6 +724,7 @@ class Controls:
           time_discontinuity=lane_centering.time_discontinuity,
           measured_curvature=self.curvature,
           lateral_delay_s=lane_delay,
+          accel_mps2=CS.aEgo,  # wat: longitudinal accel for weave-damping bypass
         )
       )
       self.last_lane_centering_result = result

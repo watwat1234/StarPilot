@@ -7,6 +7,7 @@ import threading
 from dataclasses import dataclass
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.system.preserved_routes import preserved_route_segments  # wat: whole-route preserve
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
 from openpilot.system.loggerd.uploader import get_directory_sort
 from openpilot.system.loggerd.storage_roots import DIR_FLAGS, RecordingRoot, legacy_segment, open_recording_root, recording_roots, root_current
@@ -222,6 +223,7 @@ def deleter_step() -> tuple[bool, str | None]:
 
   dirs = _directories_by_age(recording_roots())
   preserved_dirs, unreadable_dirs = _preserved_directories(dirs)
+  preserved_dirs |= preserved_route_segments(dirs)  # wat: whole-route preserve
 
   # remove the earliest directory we can
   for candidate in sorted(dirs, key=lambda item: (item.name in DELETE_LAST, item.key in preserved_dirs)):

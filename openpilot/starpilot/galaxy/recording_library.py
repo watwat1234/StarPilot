@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 from openpilot.starpilot.galaxy.drive_history import DIR_FLAGS, FILES, _same_directory
 from openpilot.starpilot.galaxy.recording_media import MAX_SOURCE_BYTES, MediaLease, VerifiedRecording, RecordingMediaChanged, RecordingMediaUnsupported
+from openpilot.starpilot.system.preserved_routes import ROUTE_PRESERVE_ATTR, ROUTE_PRESERVE_VALUE  # wat: whole-route preserve
 from openpilot.system.loggerd.storage_roots import legacy_recordings_present
 
 NAME_ATTR = 'user.galaxy.name'
@@ -51,6 +52,7 @@ class RecordingLibrary:
     for route in result['routes']:
       route['displayName'] = route['routeId']
       route['preserved'] = False
+      route['bookmarked'] = False  # wat: a bookmark keeps 3 segments, not the route
       for segment in route['segments']:
         root = fd = -1
         try:
@@ -63,7 +65,8 @@ class RecordingLibrary:
               if stat.S_ISREG(info.st_mode) and info.st_size > 0:
                 segment['logBytes'][filename] = info.st_size
           segment['logFiles'] = list(segment['logBytes'])
-          route['preserved'] |= attribute(fd, PRESERVE_ATTR) == b'1'
+          route['preserved'] |= attribute(fd, ROUTE_PRESERVE_ATTR) == ROUTE_PRESERVE_VALUE
+          route['bookmarked'] |= attribute(fd, PRESERVE_ATTR) == b'1'
           name = attribute(fd, NAME_ATTR).decode('utf-8')
           if not name:
             with os.scandir(fd) as entries:
@@ -128,7 +131,7 @@ class RecordingLibrary:
         raise ValueError('Recording scan is incomplete; delete individual routes instead')
       deleted = 0
       for route in self.describe(inventory)['routes']:
-        if payload['includePreserved'] or not route['preserved']:
+        if payload['includePreserved'] or not (route['preserved'] or route['bookmarked']):
           self.action({'action': 'delete', 'routeId': route['routeId'], 'confirmed': True}, permitted=permitted, before_delete=before_delete)
           deleted += 1
       return {'saved': True, 'deleted': deleted}
@@ -168,16 +171,7 @@ class RecordingLibrary:
             raise ValueError('This route is being replayed; stop replay before deleting it') from None
         if not _same_directory(fd, root, segment_name) or any(n.endswith('.lock') for n in os.listdir(fd)):
           raise ValueError('Recording changed')
-      if action == 'preserve' and payload['preserved']:
-        from openpilot.starpilot.galaxy.route_inventory import CatalogError, RouteInventory
-        try:
-          preserved = RouteInventory(self.history.root).catalog()
-        except CatalogError as error:
-          raise ValueError('Recording inventory changed; refresh before trying again') from error
-        if preserved['scanIncomplete'] or any(not item.get('inventoryComplete') for item in preserved['routes']):
-          raise ValueError('Recording scan is incomplete; preservation limit cannot be checked')
-        if sum(r['preserved'] for r in preserved['routes']) >= 5 and not route.get('preserved'):
-          raise ValueError('Maximum of 5 preserved routes reached')
+      # wat: no route limit; the page shows how much storage preserved routes take
       if action == 'delete' and before_delete is not None:
         before_delete(payload['routeId'])
       for segment_name, fd in opened:
@@ -190,9 +184,9 @@ class RecordingLibrary:
           os.setxattr(fd, NAME_ATTR, name.encode())
         elif action == 'preserve':
           if payload['preserved']:
-            os.setxattr(fd, PRESERVE_ATTR, b'1')
-          elif attribute(fd, PRESERVE_ATTR):
-            os.removexattr(fd, PRESERVE_ATTR)
+            os.setxattr(fd, ROUTE_PRESERVE_ATTR, ROUTE_PRESERVE_VALUE)
+          elif attribute(fd, ROUTE_PRESERVE_ATTR):
+            os.removexattr(fd, ROUTE_PRESERVE_ATTR)
         else:
           shutil.rmtree(segment_name, dir_fd=root)
       return {'saved': True}

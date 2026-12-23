@@ -37,6 +37,7 @@ from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
 from openpilot.common.version import terms_version, training_version
 from openpilot.starpilot.models import jetlink_adapter
+from openpilot.starpilot.system.device_history_hook import DeviceHistoryHook  # wat: battery and temperature history
 
 ThermalStatus = log.DeviceState.ThermalStatus
 NetworkType = log.DeviceState.NetworkType
@@ -277,6 +278,7 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
   physical_ignition_prev = None
   requested_onroad_prev = None
   power_monitor = PowerMonitoring()
+  device_history = DeviceHistoryHook()  # wat: never raises, never blocks; writes on its own thread
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
   uptime_onroad: float = params.get("UptimeOnroad", return_default=True)
@@ -513,6 +515,7 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
     shutdown_off_ts = physical_off_ts if forced_power_episode else off_ts
     if power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, shutdown_off_ts, started_seen):
       cloudlog.warning(f"shutting device down, offroad since {shutdown_off_ts}")
+      device_history.close()  # wat
       params.put_bool("DoShutdown", True, block=True)
 
     timing.mark("publish")
@@ -525,6 +528,8 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
 
     msg.deviceState.thermalStatus = thermal_status
     pm.send("deviceState", msg)
+    device_history.update(voltage, onroad_conditions["ignition"], current_power_draw, msg.deviceState, peripheralState,  # wat
+                          is_offroad_for_5_min and offroad_comp_temp > OFFROAD_DANGER_TEMP, thermal_status >= ThermalStatus.overheated)
 
     # report to server once every 10 minutes, or every 1s when thermally blocked
     rising_edge_started = should_start and not should_start_prev
@@ -562,6 +567,8 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
 
     count += 1
     should_start_prev = should_start
+
+  device_history.stop()  # wat: hand off the last readings (waits at most 2 s)
 
 
 def main():

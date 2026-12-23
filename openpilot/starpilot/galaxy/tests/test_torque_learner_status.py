@@ -21,6 +21,7 @@ from openpilot.starpilot.galaxy import torque_learner_status
 from openpilot.starpilot.galaxy.settings import LiveContextSource, SettingsGateway
 from openpilot.starpilot.lateral.gm_geometry_runtime import geometry_basis
 from openpilot.starpilot.lateral.learning_preferences import KEY as PREFERENCE_KEY, replace_preference
+from openpilot.starpilot.lateral.torque_runtime import TorqueHost
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, replace_field, replace_geometry, serialize_document
 from openpilot.starpilot.schema_cache import put_cache
 
@@ -199,13 +200,32 @@ def test_custom_values_turn_learning_off(params):
   assert result['State'] == 'Learning is off for this car' and result['Reason'] == 'Custom steering values are set'
 
 
-def test_custom_values_take_priority_where_learning_stays_on(params):
+@pytest.mark.parametrize('custom,learned_fields,text', [
+  (('friction',), ('lat_accel_factor', 'lat_accel_offset'), 'Partly: lat accel factor and offset are learned, your custom friction takes priority'),
+  (('factor',), ('friction',), 'Partly: friction is learned, your custom lat accel factor takes priority'),
+  (('friction', 'factor'), (), 'No, your custom steering values take priority')])
+def test_custom_values_where_learning_stays_on(params, monkeypatch, custom, learned_fields, text):
   cp = cp_for(HONDA.HONDA_FIT_4G)  # a car on the shared controller
   save_car(params, cp)
   save_cache(params, learned_event(cp, FULL))
   assert rows(params, cp)['In use'].startswith('Yes')
-  save_document(params, replace_field({}, str(cp.carFingerprint), basis(cp), 'friction', 'custom', basis(cp)[2] * 1.2))
-  assert rows(params, cp)['In use'] == 'No, your custom steering values take priority'
+  factor, offset, friction = basis(cp)
+  profiles = {}
+  for field in custom:
+    profiles = replace_field(profiles, str(cp.carFingerprint), basis(cp), field, 'custom',
+                             {'friction': friction, 'factor': factor}[field] * 1.2)
+  save_document(params, profiles)
+
+  selected, select = [], TorqueHost._select
+  monkeypatch.setattr(TorqueHost, '_select', lambda *args: selected.append(select(*args)) or selected[-1])
+  assert rows(params, cp)['In use'] == text
+  # The words must match what the controller's own selection holds
+  expected = {'lat_accel_factor': factor * 1.1, 'lat_accel_offset': 0.03, 'friction': friction * 1.1}
+  assert {name for name, value in expected.items() if getattr(selected[-1], name) == pytest.approx(value, abs=1e-5)} == set(learned_fields)
+
+  # Nothing is partly used before learning is done
+  save_cache(params, learned_event(cp, PARTIAL))
+  assert rows(params, cp)['In use'] == (text if not learned_fields else 'Not until learning is done')
 
 
 def test_force_auto_on_gm_uses_values_without_use_params(params):
@@ -250,24 +270,49 @@ def test_cache_from_another_car_tune_or_learner_version(params):
   retuned = cp.as_reader().as_builder()
   retuned.lateralTuning.torque.friction += .01
   assert 'another car' in rows(params, retuned)['State']
-  save_cache(params, learned_event(cp, FULL, version=torqued.VERSION + 1), at=4000)
-  assert 'learner version' in rows(params, cp)['State']
 
 
-def test_quick_mode_is_graded_with_its_own_minimums(params):
+def test_cache_from_another_learner_version(params):
   cp = cp_for(IONIQ)
   save_car(params, cp)
-  counts = [9, 30, 50, 200, 200, 50, 30, 10]
+  save_cache(params, learned_event(cp, FULL))
+  assert rows(params, cp)['State'] == 'Learned (100%)'
+  save_cache(params, learned_event(cp, FULL, version=torqued.VERSION + 1))
+  assert 'another car' in rows(params, cp)['State']
+
+
+def quick_event(cp, counts):
   # What a decimated torqued would have saved: its own class and minimums (the Ioniq branch also excuses the outer buckets).
   options = {'allow_empty_buckets': True} if 'allow_empty_buckets' in inspect.signature(torqued.TorqueBuckets).parameters else {}
   quick = torqued.TorqueBuckets(torqued.STEER_BUCKET_BOUNDS, torqued.MIN_BUCKET_POINTS / 10, torqued.MIN_POINTS_TOTAL_QLOG,
                                 torqued.POINTS_PER_BUCKET, 3, **options)
   quick.load_points(points_for(counts))
-  save_cache(params, learned_event(cp, counts, calPerc=quick.get_valid_percent()))
+  return learned_event(cp, counts, valid=quick.is_valid(), calPerc=quick.get_valid_percent())
+
+
+def test_quick_mode_is_graded_with_its_own_minimums(params):
+  cp = cp_for(IONIQ)
+  save_car(params, cp)
+  save_cache(params, quick_event(cp, [9, 30, 50, 200, 200, 50, 30, 10]))
   result = rows(params, cp)
   assert result['Quick mode'].startswith('On, needs a tenth of the points')
   assert result['Total points'] == '579 of 600 points'
   assert result['Left curves, torque 0.3 to 0.5'].startswith('9 of 10 points')
+  # Learned in quick mode: the same minimums that made it valid, so nothing reads as unfinished
+  save_cache(params, quick_event(cp, [10, 30, 60, 250, 250, 60, 30, 10]))
+  result = rows(params, cp)
+  assert result['State'] == 'Learned (100%)' and result['Quick mode'].startswith('On')
+  assert result['Total points'] == '700 points, done'
+  assert all(value.endswith('done') for label, value in result.items() if 'curves' in label)
+
+
+@pytest.mark.skipif('allow_empty_buckets' not in inspect.signature(torqued.TorqueBuckets).parameters, reason='wat-7-ioniq only')
+def test_outer_buckets_are_optional_on_the_ioniq_only(params):
+  for vehicle, optional in ((IONIQ, True), (TOYOTA.TOYOTA_RAV4_TSS2, False)):
+    cp = cp_for(vehicle)
+    save_car(params, cp)
+    save_cache(params, learned_event(cp, PARTIAL))
+    assert rows(params, cp)['Left curves, torque 0.3 to 0.5'].endswith('optional on this car') == optional
 
 
 def test_direction_matches_torqued_sign():

@@ -76,7 +76,7 @@ def _learner_rows(params, cp, learned, raw, updated):
   buckets, quick = _load_buckets(torqued, learned.points, raw, str(cp.carFingerprint))
   # torqued may run on a tenth of the points (wat-7-ioniq). Its own percentage tells which minimums it used.
   in_quick_mode = buckets.get_valid_percent() != learned.calPerc and quick.get_valid_percent() == learned.calPerc
-  goal = quick if in_quick_mode and not learned.valid else buckets
+  goal = quick if in_quick_mode else buckets
   tune = cp.lateralTuning.torque
   rows = [
     ('State', f'Learned ({learned.calPerc}%)' if learned.valid else f'Learning, {learned.calPerc}%'),
@@ -180,11 +180,17 @@ def _in_use(params, cp, learned) -> str:
   if runtime_enabled(cp, params):
     host = TorqueHost(params, cp, allow_learning=True)
     host.settings = read_settings(params, host.vehicle, allow_learning=True, CP=cp)
+    settings = host.settings
     source = host._select(sm, now_ns).source
     if source == TorqueSource.USER:
-      return 'No, your custom steering values take priority'
+      # _select mixes: a custom factor also takes the car's offset, and whatever is not custom stays learned
+      if settings.user_factor is not None and settings.user_friction is not None:
+        return 'No, your custom steering values take priority'
+      if host._learned(sm, now_ns) is not None:
+        return ('Partly: friction is learned, your custom lat accel factor takes priority' if settings.user_factor is not None else
+                'Partly: lat accel factor and offset are learned, your custom friction takes priority')
     accepted = source == TorqueSource.LEARNED
-    forced = host.settings.force_auto
+    forced = settings.force_auto
   else:
     accepted = native_source(sm, cp, now_ns) is not None
   if accepted:

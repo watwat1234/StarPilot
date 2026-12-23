@@ -1022,6 +1022,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             result = console_source.snapshot()
           else:
             result = feature_settings().diagnostics()
+            from openpilot.starpilot.galaxy import torque_learner_status  # wat: torque learner progress
+            result['sections'] = torque_learner_status.sections(feature_settings()) + result['sections']  # wat
             result['device'] = vehicle_display.sample()
         except (OSError, RuntimeError, ValueError, SettingsUnavailable):
           self.json(503, {'error': 'Device diagnostics could not be read. Refresh or open System Monitor.'})

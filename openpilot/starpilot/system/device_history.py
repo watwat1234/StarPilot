@@ -848,6 +848,8 @@ def read_history(days: float, db_path: str | None = None, now: float | None = No
     sessions = db.execute("SELECT * FROM sessions WHERE (end_ts >= ? OR end_reason IS NULL) AND start_ts <= ? ORDER BY start_ts",
                           (since, until)).fetchall()
   except (sqlite3.Error, OSError) as e:
+    if "no such table" in str(e):  # the recorder is just creating the file
+      return {"samples": [], "sessions": []}
     raise HistoryUnreadable(str(e)) from e
   finally:
     db.close()

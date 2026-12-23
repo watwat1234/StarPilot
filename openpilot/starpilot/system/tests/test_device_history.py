@@ -789,6 +789,11 @@ def test_reader_is_read_only_and_survives_a_bad_file(db_path, tmp_path):
   assert read_history(7, db_path=str(tmp_path / "missing" / "x.db")) == {"samples": [], "sessions": []}
 
 
+def test_a_database_without_tables_yet_is_an_empty_history(db_path):
+  Path(db_path).touch()  # the recorder's first connect creates the file before the tables
+  assert read_history(7, db_path=db_path) == {"samples": [], "sessions": []}
+
+
 def test_reader_does_not_wait_for_a_locked_writer(db_path):
   feed(make_monitor(db_path), 0.0, 601, 12400, False)
   blocker = sqlite3.connect(db_path)

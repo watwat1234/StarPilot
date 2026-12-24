@@ -54,6 +54,7 @@ from openpilot.starpilot.galaxy.onroad_layout import LayoutChanged, OnroadLayout
 from openpilot.starpilot.ui.layout_preview_transport import (request_profile)
 from openpilot.starpilot.favorites.owner import FavoritesChanged
 from openpilot.starpilot.galaxy.favorites import FavoritesGateway
+from openpilot.starpilot.galaxy.device_history_api import history_response
 from openpilot.starpilot.galaxy.system_monitor import SystemMonitor
 from openpilot.starpilot.galaxy.local_access import LocalAccess, connection_capture
 from openpilot.starpilot.galaxy.tmux_live import TmuxLive
@@ -1047,6 +1048,12 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'System telemetry is unavailable'})
         else:
           self.json(200, result)
+      elif path == '/api/system/history':
+        if not self.require_session():
+          return
+        from openpilot.common.params import Params
+        status, body = history_response(urlsplit(self.path).query, Params())
+        self.json(status, body)
       elif path == '/api/crash-reports' or path.startswith('/api/crash-reports/'):
         if not self.require_session():
           return

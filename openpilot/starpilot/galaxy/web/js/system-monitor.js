@@ -4,6 +4,7 @@ import { GxNotice } from "./notice.js"
 import { displayNumber, processFeature, processRows, processState, vital } from "./system-monitor-data.js"
 import { MonitorFeed } from "./monitor-feed.js"
 import { GalaxySelect } from "./galaxy-select.js"
+import { navigate } from "./router.js"
 
 export const SystemMonitor = {
   name: "SystemMonitor",
@@ -27,6 +28,7 @@ export const SystemMonitor = {
     hotspotTemp() { return vital(this.snapshot, "hotspotTempC", "maxAgeMs") },
   },
   methods: {
+    history: () => navigate('/logs/history'),
     number: displayNumber,
     feature: processFeature,
     state: processState,
@@ -36,7 +38,7 @@ export const SystemMonitor = {
   },
   template: `
     <div class="gx-monitor">
-      <div class="gx-monitor__toolbar gx-page-header"><div><h2>System Monitor</h2><div class="gx-note">{{ mode === 'sample' ? 'Synthetic sample' : 'Local system' }} · Captured {{ captured }}</div></div><span class="gx-chip">{{ mode === 'sample' ? 'Offline preview' : status === 'current' ? 'Live' : 'Unavailable' }}</span><WikiHelp /></div>
+      <div class="gx-monitor__toolbar gx-page-header"><div><h2>System Monitor</h2><div class="gx-note">{{ mode === 'sample' ? 'Synthetic sample' : 'Local system' }} · Captured {{ captured }}</div></div><span class="gx-chip">{{ mode === 'sample' ? 'Offline preview' : status === 'current' ? 'Live' : 'Unavailable' }}</span><button v-if="mode === 'local'" type="button" class="gx-btn gx-btn--tonal" @click="history">History</button><WikiHelp /></div>
       <p v-if="mode === 'sample'" class="gx-note">Illustrative values only. No device was read.</p>
       <p v-else class="gx-note">Read-only system activity. Updates every few seconds.</p>
       <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>

@@ -82,7 +82,7 @@ reboot loops. These preferences live in the StarPilot software state directory.
 
 The Vue router in `web/js/app.js` and the route handlers in `server.py` are the
 current route map. API groups include `/api/auth`, `/api/system/monitor`,
-`/api/software/status`, `/api/settings`, `/api/models`, `/api/maps`,
+`/api/system/history`, `/api/software/status`, `/api/settings`, `/api/models`, `/api/maps`,
 `/api/sounds`, `/api/bluetooth`, `/api/vehicle-selection`, `/api/recordings`, `/api/replay`,
 `/api/sentry/events`, and `/api/flm`. An unknown API route returns an error;
 there is no arbitrary Params or shell-command endpoint. The retired

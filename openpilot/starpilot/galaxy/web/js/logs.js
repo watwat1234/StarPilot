@@ -5,13 +5,14 @@ import { GxNotice } from "./notice.js"
 import { TroubleshootPage, TmuxPage } from "./diagnostic-tools.js"
 import { navigate } from "./router.js"
 import { SystemMonitor } from "./system-monitor.js"
+import { DeviceHistory } from "./device-history.js"
 import { CrashReportsFeed } from "./crash-reports.js"
 import { storedSize } from "./record-deletion.js"
 import { MenuTile } from "./menu-tile.js"
 
 export const Logs = {
   name: "Logs",
-  components: { LogHelp, WikiHelp, GxState, GxNotice, SystemMonitor, TroubleshootPage, TmuxPage, MenuTile },
+  components: { LogHelp, WikiHelp, GxState, GxNotice, SystemMonitor, DeviceHistory, TroubleshootPage, TmuxPage, MenuTile },
   props: {
     path: { type: String, required: true }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     tools: { type: Array, required: true }, localRoutes: Boolean
@@ -68,6 +69,7 @@ export const Logs = {
       <TroubleshootPage v-else-if="path === '/logs/troubleshoot'" :mode="mode" :unauthorized="unauthorized" @navigate="go" />
       <TmuxPage v-else-if="path === '/logs/tmux'" :mode="mode" :unauthorized="unauthorized" @navigate="go" />
       <template v-else-if="path === '/logs/monitor'"><SystemMonitor :mode="mode" :unauthorized="unauthorized" /></template>
+      <DeviceHistory v-else-if="path === '/logs/history'" :mode="mode" :unauthorized="unauthorized" />
       <template v-else-if="path === '/logs/crashes' && mode === 'local'">
 
         <header class="gx-settings__header gx-page-header"><div><h2>Crash Reports</h2></div><WikiHelp /></header>

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.starpilot.audio.alert_volume import effective_volume
+from openpilot.starpilot.audio.departure_sound import departure_auto_volume
 
 LIBRARY = Path(__file__).with_name('native') / 'libaudio_mixer.so'
 TIMING_HEADER = ('abi', 'row_words', 'capacity', 'total_recorded', 'first_underflow', 'frozen',
@@ -162,6 +163,7 @@ class NativePlayback:
     samples = self.sounds.get(sound)
     if samples is not None and self.builtin.get(sound, False):
       gain = max(gain, self.auto_min)
+    gain = departure_auto_volume(alert, gain, self.auto_min)
     key = owner.alert_volume_key(alert)
     if key is not None:
       gain = effective_volume(key, owner.saved_volumes.get(key), gain,

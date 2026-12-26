@@ -31,3 +31,13 @@
 .gx-route-timeline__popup--hover { background: #fff9; }
 .gx-route-timeline__label { position: absolute; bottom: 100%; left: 0; margin-bottom: 4px; padding: 1px 6px; border-radius: 4px; background: #000c; color: #fff; font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: center; }
 .gx-route-timeline__label img { display: block; width: 128px; height: 72px; object-fit: cover; border-radius: 3px; margin: 3px 0 2px; }
+
+/* Route list row (js/record-history.js): selectable route ID; no segment count on phones. */
+.gx-recordings__summary { flex: 1; min-width: 0; }
+.gx-recordings__summary .gx-recordings__drive { width: 100%; }
+.gx-recordings__id { display: inline-block; font-variant-numeric: tabular-nums; -webkit-user-select: all; user-select: all; cursor: text; }
+@media (max-width: 560px) {
+  .gx-recordings__row > .gx-recordings__summary { grid-column: 1; }
+  .gx-recordings__row > .gx-note { display: none; }
+  .gx-recordings__row > .gx-recordings__actions { grid-row: 1; }
+}

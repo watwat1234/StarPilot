@@ -38,6 +38,10 @@ assert.equal(hasVideo({ rlog: true, qlog: true, fcamera: false, dcamera: false, 
 assert.match(RouteWorkspace.template, /<details v-if="hasVideo\(segment\.files\)"[^>]*>[\s\S]*?@click="confirmDeleteVideos\(segment\)"/)
 assert.match(LocalRecordingsPage.template, /scan was incomplete/)
 assert.doesNotMatch(LocalRecordingsPage.template, /v-html|deleteRoute/)
+// The route ID is listed on each row, outside the button so its text can be selected.
+const driveButton = LocalRecordingsPage.template.match(/<button class="gx-recordings__drive"[\s\S]*?<\/button>/)[0]
+assert.doesNotMatch(driveButton, /gx-recordings__id/)
+assert.match(LocalRecordingsPage.template, /<span class="gx-recordings__id" translate="no">\{\{ route\.routeId \}\}<\/span>/)
 assert.match(RouteWorkspace.template, /aria-label="Route segment"/)
 assert.doesNotMatch(LocalRecordingsPage.template, /<details[^>]*\sopen[\s=>]/)
 assert.deepEqual(routeFiles(history.routes[0]), ['Full log', 'Quick log', 'Road video', 'Driver video', 'Quick video'])

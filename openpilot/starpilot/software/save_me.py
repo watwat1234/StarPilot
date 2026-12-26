@@ -26,6 +26,7 @@ WIPE_PATHS = (
   "cache/use_konik",
   "data/starpilot",
   "data/media/0/starpilot",
+  "data/media/0/device_history",
   "data/starpilot-model-runtime",
   "data/galaxy",
   "data/galaxy-ble",

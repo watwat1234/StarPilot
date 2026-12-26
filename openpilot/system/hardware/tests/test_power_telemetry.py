@@ -131,7 +131,7 @@ class TestPowerTelemetry(unittest.TestCase):
         namespace = {'power_telemetry': telemetry, 'timing': Mock(), 'msg': msg, 'power_monitor': power_monitor,
                          'params': params, 'pm': publisher, 'cloudlog': Mock(), 'onroad_conditions': {'ignition': True},
                          'in_car': True, 'physical_off_ts': None, 'forced_power_episode': False, 'off_ts': None,
-                         'started_seen': True, 'started_ts': 10.0, 'thermal_status': 0}
+                         'started_seen': True, 'started_ts': 10.0, 'thermal_status': 0, 'device_history': Mock()}
         exec(code, namespace)
         self.assertEqual(msg.deviceState.somPowerDrawW, 0.0)
         self.assertTrue(msg.deviceState.started)

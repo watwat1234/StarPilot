@@ -89,7 +89,7 @@ def read_settings(params) -> AolSettings:
     lkas_action=_axis_action(lkas), main_action=_axis_action(main),
     default_physical_buttons=lkas == 0 and main == 0,
     main_wheel_action=main == ADOPT_SPEED_LIMIT,
-    lkas_wheel_action=lkas in (1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15),
+    lkas_wheel_action=lkas in (1, 2, 6, 7, 8, 10, 11, 12, 13, 14, 15),
     lkas_unassigned=saved_lkas is None,
     distance_actions=(_button_action(params, 'DistanceButtonControl'),
                       _button_action(params, 'LongDistanceButtonControl'),
@@ -118,6 +118,7 @@ PROCESS_FAULT_MAX_AGE_NS = 1_500_000_000
 class AolProcessFaultContext:
   def __init__(self):
     self.history = deque(maxlen=4)
+    self.ui_index = 0
 
   def observe(self, sm, now_ns: int) -> None:
     stamp = int(sm.logMonoTime.get('managerState', 0))
@@ -127,8 +128,17 @@ class AolProcessFaultContext:
       self.history.clear()
       return
     processes = sm['managerState'].processes
-    ui_requested = any(p.name == 'ui' and p.shouldBeRunning for p in processes)
-    if not ui_requested or (self.history and stamp < self.history[-1][0]):
+    # Manager usually keeps the same order. Recheck the slot on every tick.
+    ui = processes[self.ui_index] if self.ui_index < len(processes) else None
+    if ui is None or ui.name != 'ui' or not ui.shouldBeRunning:
+      for i, process in enumerate(processes):
+        if process.name == 'ui' and process.shouldBeRunning:
+          self.ui_index = i
+          break
+      else:
+        self.history.clear()
+        return
+    if self.history and stamp < self.history[-1][0]:
       self.history.clear()
       return
     if not self.history or stamp > self.history[-1][0]:
@@ -168,6 +178,7 @@ def disarming_fault(events, CS, *, temporary_ui_process_failure: bool = False,
 
 class AolCardIntent:
   default_main_toggle = True
+  controller_aol_action = None
 
   def __init__(self, settings: AolSettings, *, explicit_latch: bool = False, lkas_button_supported: bool = True,
                independent_cruise_buttons: bool = False, preserve_unassigned_cancel: bool = False,
@@ -239,6 +250,36 @@ class AolCardIntent:
     self._engagement_consumed = True
     self._engagement_withdrawal_ns = max(self._engagement_withdrawal_ns, self._engagement_observed_ns)
 
+  def _controller_aol_ready(self, CS, *, fault_active: bool, native_rejection_ns: int) -> bool:
+    return bool(self.settings.enabled and not fault_active and not native_rejection_ns and not self._fault_inhibit and
+                not self._calibration_inhibit and CS.canValid and not CS.canTimeout and not CS.accFaulted and
+                not CS.steerFaultPermanent and not CS.steerFaultTemporary and not CS.steeringDisengage and
+                not CS.vehicleSensorsInvalid and not CS.doorOpen and not CS.buttonEvents and
+                CS.gearShifter in (GearShifter.drive, GearShifter.sport, GearShifter.low, GearShifter.brake))
+
+  def toggle_aol_from_controller(self, CS, *, standard_enabled: bool, now_ns: int,
+                                 fault_active: bool, native_rejection_ns: int) -> bool:
+    if not self._controller_aol_ready(CS, fault_active=fault_active, native_rejection_ns=native_rejection_ns):
+      return False
+    if self.controller_aol_action is not None and (CS.cruiseState.available or self.allowed_latch):
+      was_latched = self.allowed_latch
+      self.controller_aol_action(AOL_TOGGLE)
+      if was_latched and not self.allowed_latch:
+        self.pause_lateral = True
+        self._withdraw_full_engagement()
+      return was_latched != self.allowed_latch
+    if not self.pause_lateral and (self.allowed_latch or standard_enabled):
+      self.pause_lateral = True
+      self._withdraw_full_engagement()
+    else:
+      if not self.allowed_latch:
+        # A controller cannot stand in for a vehicle-specific stalk or MAIN authorization.
+        if self.explicit_latch or not CS.cruiseState.available:
+          return False
+        self._perform(AOL_TOGGLE)
+      self.pause_lateral = False
+    return True
+
   def observe_full_engagement(self, CS, *, enabled: bool, active: bool, source_ns: int,
                               observation_valid: bool, now_ns: int, fault_active: bool, native_rejection_ns: int = 0) -> None:
     """Consume one successful activation per freshly observed enabled epoch.
@@ -288,6 +329,15 @@ class AolCardIntent:
     self.allowed_latch = True
     self.pause_lateral = False
     self._last_latch_edge_ns = source_ns
+
+  @staticmethod
+  def _with_button_events(CS, events):
+    # Idle frames have neither physical nor synthesized events to replace.
+    if not events and not len(CS.buttonEvents):
+      return CS
+    state = CS.as_builder() if hasattr(CS, 'as_builder') else CS.copy()
+    state.buttonEvents = events
+    return state.as_reader()
 
   def update(self, CS, *, consumed_buttons: frozenset[int] = frozenset(), fault_active: bool | None = None,
              now_ns: int = 0, native_rejection_ns: int = 0, standard_enabled: bool = False) -> None:

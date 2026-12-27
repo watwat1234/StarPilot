@@ -50,6 +50,20 @@ class FeatureSettingsOwnerFixture(unittest.TestCase):
 
 
 class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
+  def test_vehicle_guidance_until_identification(self):
+    def subtitle(page):
+      return self.owner.snapshot(page, parked=True, system_long=False, lateral_context=False, metric=False).subtitle
+
+    self.fingerprint = None
+    for page in ("wheel", "profiles/developer", "torque", "lane", "lane_change", "profiles", "personalities",
+                 "aggressive", "standard", "relaxed", "traffic", "curve", "slc", "aol"):
+      with self.subTest(page=page):
+        self.assertIn("Turn on the car", subtitle(page))
+    for page in ("hub", "vehicle", "data", "torque/developer"):
+      self.assertNotIn("Turn on the car", subtitle(page))
+    self.fingerprint = "TOYOTA COROLLA TSS2"
+    self.assertNotIn("Turn on the car", subtitle("wheel"))
+
   def test_setting_levels_follow_tuning_and_convenience_policy(self):
     from openpilot.starpilot.ui.feature_settings_state import SettingLevel
 
@@ -65,20 +79,24 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
       ("lane", "LaneCenteringStrength", "LaneCentering"),
       ("profiles", "profile:stopped_gap", "profile:global_acceleration"),
       ("lane_change", "lane_change:width", "lane_change:delay"),
-      ("lane_change", "conditional:cem:signal_lane_width_m", "lane_change:auto"),
-      ("conditional/cem", "conditional:cem:speed_mps", "conditional:cem:lead"),
+      ("lane_change", "lane_change:width", "lane_change:auto"),
     ):
       state = snapshot(page)
       rows = {row.key: row for row in state.rows}
       self.assertEqual(state.row_level(rows[advanced]), SettingLevel.ADVANCED)
       self.assertEqual(state.row_level(rows[simple]), SettingLevel.SIMPLE)
+    self.assertFalse(any(row.key.startswith("conditional:") for row in snapshot("lane_change").rows))
     state = snapshot("aol")
     rows = {row.key: row for row in state.rows}
     for key in ("PauseLateralSpeed", "AolBrakePauseSpeedMps", "LateralResumeDelay"):
       self.assertEqual(state.row_level(rows[key]), SettingLevel.SIMPLE)
     for page in ("slc", "curve", "wheel", "data", "power"):
       state = snapshot(page)
-      self.assertTrue(all(state.row_level(row) == SettingLevel.SIMPLE for row in state.rows))
+      advanced_keys = {"SLCVisionMinimumMPH"} if page == "slc" else set()
+      self.assertEqual({row.key for row in state.rows if state.row_level(row) != SettingLevel.SIMPLE}, advanced_keys)
+      for row in state.rows:
+        if row.key in advanced_keys:
+          self.assertEqual(state.row_level(row), SettingLevel.ADVANCED)
 
   def test_bolt_wheel_menu_exposes_only_received_buttons(self):
     from opendbc.car.gm.tests.test_bolt_pedal import params
@@ -431,6 +449,18 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     self.assertTrue(self.owner.apply(required_change(pause)))
     for key in ("AlwaysOnLateral", "CustomPersonalities", "LongPitch"):
       self.assertFalse(self.owner.apply(FeatureSettingsRequest(key, None, "On", vehicle_fingerprint=self.fingerprint)))
+
+  def test_enhanced_stops_explains_saved_on_with_factory_cruise(self):
+    saved_value = self.owner._value
+    with patch.object(self.owner, "_value", side_effect=lambda key: ("1", b"1", True) if key == "ForceStops" else saved_value(key)):
+      for system_long in (True, False):
+        with self.subTest(system_long=system_long):
+          view = self.owner.snapshot("profiles", parked=False, system_long=system_long, lateral_context=True, metric=False)
+          row = next(row for row in view.rows if row.key == "ForceStops")
+          self.assertEqual(row.value, "On")
+          self.assertEqual(row.source, b"1")
+          self.assertEqual("Inactive with factory cruise" in row.reason, not system_long)
+          self.assertEqual(required_change(row).value, "Off")
 
   def test_force_stop_disable_onroad_retains_source_vehicle_and_enable_gates(self):
     self.params.put_bool("ForceStops", True, block=True)

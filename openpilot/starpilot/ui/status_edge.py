@@ -58,6 +58,7 @@ try:
 except ImportError:
   fill_glow = None
 
+NO_SETTLE = np.zeros(SAMPLES)
 START_WEIGHT = smooth(PHASE / .024)
 RETURN_WEIGHT = smooth((PHASE - .90) / .10)
 
@@ -105,6 +106,11 @@ class Sweep:
     dock = np.clip((head - 2.55) / 0.45, 0., 1.)
     head += 0.45 * dock**2 * (1 - dock) * (3 - 2 * dock)
     age = head - PHASE
+    if head < 1:
+      # Before the first wrap, untouched samples have zero alpha and none have settled.
+      heat = smooth(age / .036) * (1 - smooth(age / TAIL))
+      self._paint(heat, NO_SETTLE, smooth(age / .018) * START_WEIGHT, background)
+      return
     last = age >= 2
     behind = np.where(last, age - 2, age % 1)
     incoming = (age >= 1) * RETURN_WEIGHT
@@ -376,14 +382,33 @@ class StatusEdge:
     self.boost_started = None
     return role, 0.
 
+  def _update_sweep(self, role, resized, single_lap, animate):
+    from_override = self.solid_role == OVERRIDE
+    self.solid_role = None
+    now = rl.get_time()
+    self.sweep.select(role, self.diagonal, now, resized=resized, single_lap=single_lap)
+    if not animate:
+      self.sweep.started = None
+      self.sweep.pixels[:, :3] = self.sweep.static
+    else:
+      if from_override and role in COLORS and self.established_role not in (None, role):
+        self.sweep.started = now
+      self.sweep.advance(now)
+    self.established_role = role
+
   def draw(self, rect, segments, stroke, color, warning, *, curvature=None, longitudinal_active=False, boost=False, boost_allowed=True,
-           roundness=0.12, halves=(None, None)):
+           roundness=0.12, halves=(None, None), customization=None):
+    animate = not (customization and customization.get("disableBorderAnimations"))
     role, pulse = self.glow((color.r, color.g, color.b), warning, curvature, longitudinal_active, boost, boost_allowed=boost_allowed)
     role, single_lap = self.cruise_handoff(role, longitudinal_active and not warning)
+    if not animate:
+      pulse = 0.
+    elif customization and customization.get("reduceBorderAnimations"):
+      single_lap = True
     if role != (color.r, color.g, color.b):
       color = rl.Color(*role, color.a)
     if getattr(getattr(rl, "cpu", None), "software", False):
-      self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves)
+      self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves, animate)
       return
     self.prepare()
     if self.texture is None:
@@ -414,14 +439,7 @@ class StatusEdge:
         rl.update_texture(self.texture, self.sweep.pixels)
         self.solid_role = role
     elif resized or role != self.sweep.role or self.sweep.started is not None:
-      from_override = self.solid_role == OVERRIDE
-      self.solid_role = None
-      now = rl.get_time()
-      self.sweep.select(role, self.diagonal, now, resized=resized, single_lap=single_lap)
-      if from_override and role in COLORS and self.established_role not in (None, role):
-        self.sweep.started = now
-      self.established_role = role
-      self.sweep.advance(now)
+      self._update_sweep(role, resized, single_lap, animate)
       rl.update_texture(self.texture, self.sweep.pixels)
     assert self.shader is not None
     rl.begin_shader_mode(self.shader)
@@ -450,7 +468,7 @@ class StatusEdge:
     finally:
       rl.end_shader_mode()
 
-  def _draw_software(self, rect, stroke, roundness, role, warning, single_lap, pulse, halves):
+  def _draw_software(self, rect, stroke, roundness, role, warning, single_lap, pulse, halves, animate):
     bounds = rect.x, rect.y, rect.width, rect.height, stroke, roundness
     resized = bounds != self.bounds
     changed = resized
@@ -469,14 +487,7 @@ class StatusEdge:
         self.solid_role = role
         changed = True
     elif resized or role != self.sweep.role or self.sweep.started is not None:
-      from_override = self.solid_role == OVERRIDE
-      self.solid_role = None
-      now = rl.get_time()
-      self.sweep.select(role, self.diagonal, now, resized=resized, single_lap=single_lap)
-      if from_override and role in COLORS and self.established_role not in (None, role):
-        self.sweep.started = now
-      self.established_role = role
-      self.sweep.advance(now)
+      self._update_sweep(role, resized, single_lap, animate)
       changed = True
 
     tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b) for tint in halves)
@@ -488,7 +499,8 @@ class StatusEdge:
         for dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, pixels in tiles:
           flat = pixels.reshape(-1, 4)
           if tint is None:
-            flat[solid_idx, :3] = self.sweep.pixels[solid_phase, :3]
+            # Opaque samples can be gathered as whole RGBA words without scattering three channels.
+            flat.view(np.uint32).ravel()[solid_idx] = self.sweep.pixels.view(np.uint32).ravel()[solid_phase]
             flat[partial_idx, :3] = np.rint(self.sweep.pixels[partial_phase, :3] * coverage)
           else:
             flat[solid_idx, :3] = tint.r, tint.g, tint.b

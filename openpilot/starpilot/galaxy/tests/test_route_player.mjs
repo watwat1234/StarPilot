@@ -279,6 +279,7 @@ try {
   assert.equal(player.rate, 0.1)
 } finally { globalThis.fetch = realFetch; globalThis.window = realWindow }
 
-assert.match(RouteWorkspace.template, /<RoutePlayer v-else-if="viewMode === 'footage'" ref="footage"/)
+assert.match(RouteWorkspace.template, /<RoutePlayer v-else-if="viewMode === 'footage' && !remote" ref="footage"/)
+assert.match(RouteWorkspace.template, /<CameraViewer v-else-if="viewMode === 'footage'" ref="footage"/)
 assert.equal(typeof RoutePlayer.methods.pause, 'function', 'deleting videos pauses the player first')
 console.log('Route player: clock, stops, timeline requests, drags, switches, fallback and failures passed')

@@ -473,9 +473,18 @@ class TestVendoredUpdate(unittest.TestCase):
       self.assertFalse(self.updater.maybe_restart())
       self.assertFalse(self.updater.params.get_bool('DoReboot'))
       self.updater.params.put_bool('DoShutdown', False)
+      # Late DoShutdown arriving during update_ready/validation must still block DoReboot
+      def set_shutdown_late(*_args):
+        self.updater.params.put_bool('DoShutdown', True)
+        return True
+      physical.update_ready.side_effect = set_shutdown_late
+      self.assertFalse(self.updater.maybe_restart())
+      self.assertFalse(self.updater.params.get_bool('DoReboot'))
+      physical.update_ready.side_effect = None
+      self.updater.params.put_bool('DoShutdown', False)
       self.assertTrue(self.updater.maybe_restart())
     self.assertTrue(self.updater.params.get_bool('DoReboot'))
-    self.assertEqual(physical.update_ready.call_count, 2)
+    self.assertEqual(physical.update_ready.call_count, 4)
 
   def test_normal_fallback_stages_flashes_and_requests_reboot_with_fresh_parked_state(self):
     installed = self.root / "installed"

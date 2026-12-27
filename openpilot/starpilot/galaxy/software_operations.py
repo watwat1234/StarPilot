@@ -587,16 +587,28 @@ class SoftwareOperations:
         raise SoftwareOperationError("Session expired", 403)
       if not COMMA_HARDWARE:
         raise SoftwareOperationError("Power off is unavailable on this device", 503)
+      try:
+        self._refresh_request(self.status.snapshot(), self._current_owner())
+      except SoftwareUnavailable:
+        raise SoftwareOperationError('Updater status is unavailable', 503) from None
       if self._param("UpdaterState") not in (None, "idle") or self.request is not None and self.request.get("state") == "pending":
         raise SoftwareOperationError("Wait for the software operation to finish before powering off", 409)
-      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_me.REQUEST.exists():
+      try:
+        save_pending = save_me.REQUEST.exists()
+      except OSError:
+        raise SoftwareOperationError('Save Me status is unavailable', 503) from None
+      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_pending:
         raise SoftwareOperationError("A device restart, shutdown or reset is already pending", 409)
       if (self.refresh is not None and self.refresh() is not True) or not self._parked():
         raise SoftwareOperationError("Park the vehicle before powering off", 409)
       if not authorized():
         raise SoftwareOperationError("Session expired", 403)
       # refresh() can wait; a reboot requested meanwhile by another process would win over this power-off
-      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_me.REQUEST.exists():
+      try:
+        save_pending = save_me.REQUEST.exists()
+      except OSError:
+        raise SoftwareOperationError('Save Me status is unavailable', 503) from None
+      if any(self._flag(key) is not False for key in ("DoUninstall", "DoShutdown", "DoReboot")) or save_pending:
         raise SoftwareOperationError("A device restart, shutdown or reset is already pending", 409)
       self.params.put_bool("DoShutdown", True, block=True)
       return {"powerOffRequested": True}

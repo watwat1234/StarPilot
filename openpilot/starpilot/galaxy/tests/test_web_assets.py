@@ -113,7 +113,8 @@ class TestWebAssets(unittest.TestCase):
     document = handler.body.decode()
     entries = re.findall(r'(?:src|href)="(\./_assets/[^" ]+)"', document)
     self.assertGreater(len(entries), 4)
-    stylesheets = ['vendor/bootstrap-icons/bootstrap-icons.min.css', 'css/galaxy.css']
+    stylesheets = ['vendor/bootstrap-icons/bootstrap-icons.min.css', 'css/galaxy.css',
+                   'css/route-player.css', 'css/device-history.css']  # wat: whole-route player, device history
     self.assertEqual([path for path in entries if path.endswith('.css')], ['.' + assets.prefix + path for path in stylesheets])
     self.assertEqual(sorted(path.relative_to(assets.root).as_posix() for path in assets.root.rglob('*.css')), sorted(stylesheets))
     pending = [urljoin('http://localhost/', path) for path in entries]

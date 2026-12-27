@@ -162,6 +162,10 @@ export const RouteWorkspace = {
       } catch (error) { this.error = error.message }
       finally { this.changingMode = false }
     },
+    nextFootage() {
+      const next = this.route.segments.slice(this.segmentIndex + 1).find(segment => segment.files[this.camera])
+      if (next) this.chooseSegment(next.number)
+    },
     async startExport(segment = null) {
       await this.exports.start(this.routeId, segment, () => this.stopReplay())
     },

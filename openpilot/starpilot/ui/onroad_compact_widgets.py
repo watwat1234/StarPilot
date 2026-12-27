@@ -140,7 +140,7 @@ class CompactHudRenderer:
       self.fonts.draw("MAX", FontRole.SEMI_BOLD, 36, 25 + mx, 109 + my, color)
 
   def render_steering_wheel(self, state: OnroadState) -> None:
-    color = self._feedback.update(state.wheel_acceleration, state.appearance.wheel_pedal_feedback, state.observed_ns, state.drive_frame)
+    color = self._feedback.wheel_color(state)
     steer_warning = compact_wheel_warning(state)
     if steer_warning:
       color = (255, 115, 0)
@@ -160,7 +160,8 @@ class CompactHudRenderer:
       source = rl.Rectangle(0, 0, 50, 50)
       dest = rl.Rectangle(pos["x"] + size / 2, pos["y"] + size / 2 + wheel_y, size, size)
       origin = rl.Vector2(size / 2, size / 2)
-      rl.draw_texture_pro(self._wheel, source, dest, origin, 0, rl.Color(*color, int(wheel_alpha)))
+      solid_red = state.appearance.wheel_brake_lights and state.brake_lights and not steer_warning
+      rl.draw_texture_pro(self._wheel, source, dest, origin, 0, rl.Color(*color, 255 if solid_red else int(wheel_alpha)))
       highlight = int(wheel_alpha) if steer_warning else 0
       if self._wheel_highlight is not None and highlight:
         rl.draw_texture_pro(self._wheel_highlight, source, dest, origin, 0, rl.Color(255, 255, 255, highlight))
@@ -205,8 +206,81 @@ class CompactHudRenderer:
     self._speed_limit_widget.render(state, defer_confirmation=True)
 
 
+class RailMotion:
+  """Operation Redshift. Only the live Small UI moves. Galaxy keeps the expanded editing geometry."""
+
+  def __init__(self):
+    self.drive = self.mode = self.personality = self.speed = None
+    self.holding = self.open = False
+    self.until = self.started = -math.inf
+    self.rail = self.pair = self.from_rail = self.from_pair = 64.
+    self.floating = False
+    self.last_set = -math.inf
+
+  def update(self, state, mode, cue, now, *, pinned=False):
+    pinned = pinned or state.customization.get('autoHideWidgetBar') is False
+    self.track(state, mode, cue, now, pinned=pinned)
+    self.animate(now, pinned, state.customization.get('reduceMotion'))
+
+  def track(self, state, mode, cue, now, *, pinned=False):
+    if self.drive != state.drive_frame:
+      floating = self.floating
+      self.__init__()
+      self.floating = floating
+      self.drive = state.drive_frame
+    speed = round(state.cruise_kph if state.metric else state.cruise_kph * .621371) if (
+      state.cruise_active and state.cruise_kph is not None) else None
+    if speed is not None:
+      self.last_set = now
+    elif now - self.last_set <= .15:
+      speed = self.speed  # Same dropout tolerance as the MAX display.
+    hold = cue in ('lead', 'stop', 'curve', 'slowdown', 'boost', 'speed', 'turn') or pinned
+    if ((speed is not None and speed != self.speed) or (self.mode is not None and mode != self.mode) or
+        (self.personality is not None and state.personality != self.personality) or (self.holding and not hold)):
+      self.until = now + 5.
+    self.mode, self.speed, self.personality, self.holding = mode, speed, state.personality, hold
+    show = hold or now < self.until
+    if show != self.open:
+      self.open, self.started = show, now if show else self.until
+      self.from_rail, self.from_pair = self.rail, self.pair
+
+  def animate(self, now, pinned, reduced):
+    show = self.open
+    elapsed = now - self.started
+    if pinned or reduced or elapsed >= (.43 if show else .25):
+      self.rail = self.pair = 0. if show else 64.
+      self.started = -math.inf
+      return
+    # The sign and GPU never overshoot. Reverse a partial exit from its last painted position.
+    t = min(1., elapsed / .25)
+    ease = t*t*(3 - 2*t)
+    if show:
+      self.pair = self.from_pair * (1 - ease)
+      if self.from_rail < 64:
+        self.rail = self.from_rail * (1 - ease)
+      elif elapsed <= .25:
+        self.rail = 64 - 70 * ease
+      else:
+        t = (elapsed - .25) / .18
+        self.rail = -6 * (1 - t*t*(3 - 2*t))
+    else:
+      self.pair = self.from_pair + (64 - self.from_pair) * ease
+      self.rail = self.from_rail + (64 - self.from_rail) * ease
+
+  def personality_target(self, bounds):
+    if not self.floating or bounds is None:
+      return bounds
+    if self.rail >= 54:
+      return None
+    x = 467 + round(self.rail)
+    return x, 151, min(536, x + 60), 231
+
+
 class MiciSidebarWidgets:
-  """The frozen compact confidence/CEM/personality rail, supplied externally."""
+  """Compact confidence, slowdown and personality rail."""
+
+  slide_x = 0
+  frame_cue: str | None = None
 
   def __init__(self, fonts: BitmapFonts | None = None):
     self.fonts = fonts
@@ -215,24 +289,51 @@ class MiciSidebarWidgets:
     self._confidence_filter = FirstOrderFilter(-0.5, 0.5, 1 / gui_app.target_fps)
     self._cue = self._cue_start = self._moon = self._curve_texture = self._lead_texture = None
     self._ball_key = self._ball_start = self._ball_bottom = None
+    self._ball_texture = self._ball_colors = None
     self._confidence_drive_frame: int | None = None
     self._confidence_stamp_ns: int | None = None
 
-  def render(self, rect: rl.Rectangle, state: OnroadState, *, widget=None) -> None:
-    sidebar = rl.Rectangle(rect.x + rect.width - 60, rect.y, 60, rect.height)
-    if widget is None:
-      rl.draw_rectangle(int(sidebar.x), int(sidebar.y), int(sidebar.width), int(sidebar.height), rl.BLACK)
+  # Operation Redshift places art independently of the original 60 × 80 touch cells.
+  def background(self, state):
+    if self.slide_x >= 62:
+      return
+    if state.alert.critical or state.alert.size == AlertSize.FULL:
+      return
+    if not any(placement(state.customization, "compact", k)["enabled"] and placement(state.customization, "compact", k)["x"] == 476
+               for k in ("model_confidence", "conditional_mode", "following_distance")):
+      return
+    rl.draw_rectangle_rounded(rl.Rectangle(474 + self.slide_x, 15, 46, 210), .92, 14, rl.Color(6, 10, 18, 186))
+    for y in (82, 153):
+      rl.draw_line(484 + self.slide_x, y, 510 + self.slide_x, y, rl.Color(244, 248, 255, 73))
+
+  def render(self, rect: rl.Rectangle, state: OnroadState, *, widget=None, sprite=False) -> None:
+    if state.alert.critical or state.alert.size == AlertSize.FULL:
+      return
+    if self.slide_x >= 62 and not sprite:
+      return
     for key, render in (("model_confidence", self._confidence_ball), ("conditional_mode", self._conditional),
                         ("following_distance", self._personality)):
       if widget is not None and key != widget:
         continue
       position = placement(state.customization, "compact", key)
-      if not position["enabled"] or (position["x"] < sidebar.x and state.alert.size != AlertSize.NONE and not is_lane_change_notice(state.alert)):
+      if not position["enabled"] or (position["x"] < 476 and state.alert.size != AlertSize.NONE and not is_lane_change_notice(state.alert)):
         continue
       bounds = rl.Rectangle(position["x"], position["y"], 60, 80)
-      if key != "following_distance":
-        draw_widget_frame(bounds, state.customization, "compact", key)
-      render(bounds, state)
+      floated = not sprite and rl.is_window_ready() and position["x"] == 476 and position["y"] in (0, 80, 160)
+      if floated:
+        y = {0: 51, 80: 117, 160: 191}[position["y"]]
+        scale = .78 if key == "conditional_mode" and (self.frame_cue or self._cue_name(state)) == "lead" else .89
+        rl.rl_push_matrix()
+        rl.rl_translatef(497 + self.slide_x, y, 0)
+        rl.rl_scalef(scale, scale, 1)
+        rl.rl_translatef(-506, -position["y"] - 40, 0)
+      try:
+        if key != "following_distance":
+          draw_widget_frame(bounds, state.customization, "compact", key)
+        render(bounds, state)
+      finally:
+        if floated:
+          rl.rl_pop_matrix()
 
   def render_personality(self, rect: rl.Rectangle, state: OnroadState) -> None:
     position = placement(state.customization, "compact", "following_distance")
@@ -280,7 +381,7 @@ class MiciSidebarWidgets:
     return resting
 
   def _conditional(self, center: rl.Rectangle, state: OnroadState) -> None:
-    name = self._cue_name(state)
+    name = self.frame_cue or self._cue_name(state)
     key = name
     if name == 'turn':
       signals = state.border_signals
@@ -293,6 +394,8 @@ class MiciSidebarWidgets:
       self._cue_start = rl.get_time()
     self._cue = key
     moving = False
+    if state.customization.get('reduceMotion'):
+      self._cue_start = None
     if self._cue_start is not None:
       t = min(1., (rl.get_time() - self._cue_start) / .36)
       if t >= 1:
@@ -331,6 +434,9 @@ class MiciSidebarWidgets:
     rl.draw_texture_ex(self._moon, rl.Vector2(int(rect.x + rect.width/2 - 20), int(rect.y + rect.height/2 - 20)), 0., 1., rl.WHITE)
 
   def close(self):
+    if self._ball_texture is not None and rl.is_window_ready():
+      rl.unload_texture(self._ball_texture)
+    self._ball_texture = self._ball_colors = None
     if self._moon is not None and rl.is_window_ready():
       rl.unload_texture(self._moon)
     self._moon = None
@@ -341,15 +447,16 @@ class MiciSidebarWidgets:
       rl.unload_texture(self._lead_texture)
     self._lead_texture = None
 
-  def _confidence_ball(self, rect: rl.Rectangle, state: OnroadState) -> None:
-    radius = 18
+  def _confidence_ball(self, rect: rl.Rectangle, state: OnroadState, *, radius=18, tint=rl.WHITE, seed=False) -> None:
     center_x, center_y = rect.x + rect.width / 2, rect.y + rect.height / 2
     stamp = state.stock_confidence_source_stamp_ns if state.stock_confidence_source_fresh else None
     value = state.model_confidence if stamp is not None else None
-    if (value is None or state.stock_confidence_drive_frame != self._confidence_drive_frame or
+    if (value is None or (seed and self._confidence_stamp_ns is None) or state.stock_confidence_drive_frame != self._confidence_drive_frame or
         self._confidence_stamp_ns is not None and stamp is not None and
         (stamp < self._confidence_stamp_ns or stamp - self._confidence_stamp_ns > 200_000_000)):
-      self._confidence_filter.x = -0.5
+      if seed:
+        self._ball_start = self._ball_key = None
+      self._confidence_filter.x = value if seed and value is not None else -0.5
     self._confidence_drive_frame = state.stock_confidence_drive_frame
     self._confidence_stamp_ns = stamp
     engaged = state.model_confidence_engaged or state.lateral_active
@@ -372,9 +479,20 @@ class MiciSidebarWidgets:
         t = t*t*(3-2*t)
         bottom = rl.color_lerp(self._ball_origin, bottom, t)
     self._ball_bottom = bottom
-    rl.draw_rectangle_gradient_v(int(center_x - radius), int(center_y - radius), 2 * radius, 2 * radius, top, bottom)
-    outer = math.ceil(radius * math.sqrt(2)) + 1
-    rl.draw_ring(rl.Vector2(int(center_x), int(center_y)), radius, outer, 0, 360, 20, rl.BLACK)
+    colors = (top.r, top.g, top.b), (bottom.r, bottom.g, bottom.b)
+    if self._ball_texture is None:
+      size = 2 * radius
+      self._ball_texture = rl.load_texture_from_image(rl.Image(None, size, size, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
+      if not seed:
+        rl.set_texture_filter(self._ball_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+      self._ball_pixels = np.empty((size, size, 4), dtype=np.uint8)
+      axis = np.arange(size) + .5 - radius
+      self._ball_pixels[:, :, 3] = np.rint(255 * np.clip(radius + .5 - np.hypot(axis, axis[:, None]), 0, 1))
+    if colors != self._ball_colors:
+      self._ball_pixels[:, :, :3] = np.linspace(*colors, 2 * radius)[:, None, :]
+      rl.update_texture(self._ball_texture, self._ball_pixels)
+      self._ball_colors = colors
+    rl.draw_texture_ex(self._ball_texture, rl.Vector2(center_x - radius, center_y - radius), 0., 1., tint)
 
   def _chill_icon(self, rect: rl.Rectangle) -> None:
     draw_moon(rl.Rectangle(rect.x + rect.width / 2 - 21, rect.y + rect.height / 2 - 21, 42, 42))
@@ -427,12 +545,13 @@ class MiciSidebarWidgets:
       return
     cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
     blue = rl.Color(112, 192, 216, 255)
-    rl.draw_circle(int(cx), int(cy), 20, rl.WHITE)
-    rl.draw_ring(rl.Vector2(cx, cy), 17, 20, 0, 360, 48, blue)
+    radius = rect.width / 3
+    rl.draw_circle(int(cx), int(cy), radius, rl.WHITE)
+    rl.draw_ring(rl.Vector2(cx, cy), radius * .85, radius, 0, 360, 48, blue)
     observation = state.speed_limit
     value = str(round(observation.speed_limit_mps * (3.6 if state.metric else 2.2369362921))) if \
       observation.kind == ObservationKind.VALID and observation.speed_limit_mps is not None else 'S'
-    size = 19 if len(value) <= 2 else 16
+    size = round((19 if len(value) <= 2 else 16) * radius / 20)
     measured = fonts.measure(value, FontRole.BOLD, size)
     fonts.draw(value, FontRole.BOLD, size, cx - measured.width / 2, cy - measured.height / 2, rl.BLACK)
 
@@ -441,9 +560,11 @@ class MiciSidebarWidgets:
     if fonts is None:
       return
     cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
-    rl.draw_ring(rl.Vector2(cx, cy), 17, 20, 0, 360, 48, color)
-    measured = fonts.measure('E', FontRole.BOLD, 22)
-    fonts.draw('E', FontRole.BOLD, 22, cx - measured.width / 2, cy - measured.height / 2, color)
+    radius = rect.width / 3
+    size = round(radius * 1.1)
+    rl.draw_ring(rl.Vector2(cx, cy), radius * .85, radius, 0, 360, 48, color)
+    measured = fonts.measure('E', FontRole.BOLD, size)
+    fonts.draw('E', FontRole.BOLD, size, cx - measured.width / 2, cy - measured.height / 2, color)
 
   def _personality(self, _rect: rl.Rectangle, state: OnroadState) -> None:
     self.personality.render(state)

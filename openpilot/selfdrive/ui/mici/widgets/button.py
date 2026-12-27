@@ -30,6 +30,8 @@ class ScrollState(Enum):
 
 
 class BaseButton(Widget):
+  disabled_reason = ""
+
   def __init__(self, description: str, title: str, icon: Union[rl.Texture, None] = None):
     super().__init__()
     self._shake_start: float | None = None
@@ -137,6 +139,10 @@ class BigCircleToggle(BigCircleButton):
 
 
 class BigButton(BaseButton):
+  deck_valid: Callable[[], bool] | None
+  umbra_bt_status: str
+  umbra_bt_role: str
+
   LABEL_HORIZONTAL_PADDING = 40
   LABEL_VERTICAL_PADDING = 23  # visually matches 30 in figma
 

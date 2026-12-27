@@ -1,10 +1,10 @@
-import numpy as np
 import math
 from opendbc.car.structs import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
+from openpilot.common.scalar_clip import clip_float64
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.longitudinal.extension import LongitudinalContext, create_extension
 from openpilot.starpilot.longitudinal.takeoffs import TakeoffStart, eligible as takeoff_eligible
@@ -63,7 +63,7 @@ class LongControl:
     if self.extension is not None:
       self.extension.reset(reset_start=reset_start)
 
-  def update(self, active, CS, a_target, should_stop, accel_limits, *, context=None):
+  def update(self, active, CS, a_target, should_stop, accel_limits, *, context=None, freeze_integrator=False):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
     context = context if context is not None else LongitudinalContext()
     if context.faster_takeoffs and takeoff_eligible(self.CP):
@@ -126,18 +126,19 @@ class LongControl:
       if self.extension is not None:
         a_target = self.extension.target(a_target, CS, should_stop, self.last_output_accel, context)
       error = a_target - CS.aEgo
-      feedforward, freeze_integrator = a_target, False
+      feedforward, extension_freeze = a_target, False
       if self.extension is not None:
-        feedforward, freeze_integrator = self.extension.prepare_pid(
+        feedforward, extension_freeze = self.extension.prepare_pid(
           self.pid, a_target, error, CS, self.last_output_accel, accel_limits, should_stop, context)
+      # freeze_integrator: the caller's hold, e.g. a Tesla request carried on under the accelerator (controlsd)
       output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=feedforward,
-                                     freeze_integrator=freeze_integrator)
+                                     freeze_integrator=freeze_integrator or extension_freeze)
       if self.extension is not None:
         output_accel = self.extension.shape_output(output_accel, a_target, error, CS, self.last_output_accel,
                                                   previous_state, should_stop, context)
 
     if self.takeoff_starting:
       output_accel = min(output_accel, planner_target)
-    self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
+    self.last_output_accel = clip_float64(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel
 

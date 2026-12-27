@@ -2,7 +2,7 @@ from collections.abc import Callable
 from openpilot.common.params import Params
 from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as HOLD_KEY, LABEL as HOLD_LABEL, DESCRIPTION as HOLD_DESCRIPTION
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.starpilot.ui.umbra.menu_rows import ReadingPage as NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, BigParamControl, BigCircleParamControl, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog, BigConfirmationCircleButton
 from openpilot.system.ui.lib.application import gui_app
@@ -50,9 +50,11 @@ class DeveloperLayoutMici(NavScroller):
     def github_username_callback(username: str):
       if username:
         self._ssh_keys_btn.set_value("loading...")
+        self._ssh_keys_btn.disabled_reason = "Wait for the SSH key request to finish."
         self._ssh_keys_btn.set_enabled(False)
 
         def on_response(error):
+          self._ssh_keys_btn.disabled_reason = "Wait for the SSH key request to finish."
           self._ssh_keys_btn.set_enabled(True)
           if error is None:
             self._ssh_keys_btn.set_value(username)
@@ -98,6 +100,7 @@ class DeveloperLayoutMici(NavScroller):
         return
       gui_app.push_widget(CloudProviderConfirmation(target, current['revision'], refresh_cloud))
     self._cloud_provider_btn.set_click_callback(choose_cloud)
+    self._cloud_provider_btn.disabled_reason = "Turn off the car and wait for Offroad to change this setting."
     self._cloud_provider_btn.set_enabled(ui_state.is_offroad)
     refresh_cloud()
 
@@ -157,8 +160,10 @@ class DeveloperLayoutMici(NavScroller):
 
     # Disable toggles that require offroad
     for item in onroad_blocked_toggles:
+      item.disabled_reason = "Turn off the car and wait for Offroad to change this setting."
       item.set_enabled(lambda: ui_state.is_offroad())
 
+    self._alpha_long_toggle.disabled_reason = "Turn off the car and wait for Offroad to change this setting."
     self._alpha_long_toggle.set_enabled(lambda: ui_state.is_offroad())
 
     # Set initial state

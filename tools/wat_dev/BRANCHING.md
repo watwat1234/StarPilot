@@ -6,23 +6,19 @@ base. Since 2026-12-12 (user decision) the 7.0 car branches below are the car br
 fallback: `wat-bolt` and `wat-ioniq` stay as they are, to roll a car back to 6.x if needed.
 
 ```
-master/stable (upstream) ──> wat-7-stable ──> wat-7-bolt     (== wat-7-stable for now)
-                                         └──> wat-7-ioniq    (+ Ioniq 6 torque learner ports, cache tool)
-
-planned (user, 2026-12-13), created with the first common port:
-master/stable ──> wat-7-stable ──> wat-7-common ──> wat-7-bolt
-                                                └──> wat-7-ioniq
+master/stable (upstream) ──> wat-7-stable ──> wat-7-common ──> wat-7-bolt   (no Bolt-only changes yet)
+                                                          └──> wat-7-ioniq  (+ Ioniq 6 torque learner ports, cache tool)
 ```
 
 | Branch | Contents | Deployed to |
 |---|---|---|
 | `wat-7-stable` | upstream `stable` + wat dev tooling (`tools/wat_dev/`, one opt-in patch to `scripts/laptop_device_build.sh`) | nothing; on `waffle` only |
-| `wat-7-common` (planned) | `wat-7-stable` + wat features for both cars (the 7.0 `Dom-wat`); not created yet | nothing; on `waffle` only |
-| `wat-7-bolt` | `wat-7-stable`, no Bolt changes yet | Bolt (`github` `wat-7-bolt`) |
-| `wat-7-ioniq` | `wat-7-stable` + Ioniq 6 torque learner ports and `tools/wat_dev/ioniq_torque_cache.py` | Ioniq (`github` `wat-7-ioniq`) |
+| `wat-7-common` | `wat-7-stable` + wat features for both cars (the 7.0 `Dom-wat`); created 2026-12-13 (user decision) with Galaxy Power off as the first common port | nothing; on `waffle` only |
+| `wat-7-bolt` | `wat-7-common`, no Bolt-only changes yet | Bolt (`github` `wat-7-bolt`) |
+| `wat-7-ioniq` | `wat-7-common` + Ioniq 6 torque learner ports and `tools/wat_dev/ioniq_torque_cache.py` | Ioniq (`github` `wat-7-ioniq`) |
 | `wat-bolt`, `wat-ioniq` | 6.x car branches (see `Dom-wat`) | nothing; 6.x fallback only |
 
-Car branch changes follow that car's plan and need the user's OK; ingest `wat-7-stable` into them by merge.
+Car branch changes follow that car's plan and need the user's OK; ingest `wat-7-common` into them by merge.
 
 ### Common layer (`wat-7-common`)
 - Features for both cars land on `wat-7-common`, through a `feature/<name>` or `fix/<name>` branch off it (6.x
@@ -32,8 +28,8 @@ Car branch changes follow that car's plan and need the user's OK; ingest `wat-7-
 - Keep ports thin (new files first, small marked edits to upstream files) so `wat-7-common` also merges onto
   `testing` (see below).
 - Like `wat-7-stable`, it never commits rebuilt binaries; firmware is a car-branch decision.
-- Until `wat-7-common` exists, the car branches build directly on `wat-7-stable`. Re-basing them on it is a merge
-  of `wat-7-common` into each car branch, with the user's OK.
+- Both car branches have been built on `wat-7-common` since 2026-12-13 (merged in with the user's OK). A
+  `wat-7-stable` update reaches them through `wat-7-common`, not directly.
 
 ### Taking changes from upstream `testing`
 The cars track `stable` (curated batches); `testing` is ahead of it and churns, including driving code. `stable` is
@@ -99,6 +95,14 @@ their own rebuilt binaries: with a `prebuilt` file in the repo the device runs t
 `WAT_ALLOW_BUILD_ARTIFACTS=1`. It always rejects a staged `panda/board/obj/version` containing `unknown`. On merge
 conflicts in those paths, take upstream's side. Whether a 7.0 car branch needs its own rebuilt firmware is decided in
 that car's plan.
+
+## Closing out worktrees and branches
+
+- **Closed worktrees:** remove the worktree directory once it is clean and the work is closed out.
+- **Trial (`test/*`) branches:** delete local and remote `test/*` branches when closed out, as long as no work is
+  lost (changes are landed on the target branch or preserved on the working branch).
+- **Working branches (`feature/*`, `fix/*`, `tune/*`, `experiment/*`, `wat-7-<car>-<class>-*`, etc.):** never
+  delete unless explicitly asked for by the user.
 
 ## Shared with 6.x
 

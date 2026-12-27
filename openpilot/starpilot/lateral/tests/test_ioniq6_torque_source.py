@@ -214,7 +214,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
     for alternate in (False, True):
       stock, tagged = ioniq_long_candidate(alternate=alternate)
       self.assertFalse(_ioniq6_highway_damping(stock, ControllerMode.STARPILOT))
-      self.assertTrue(_ioniq6_highway_damping(tagged, ControllerMode.STARPILOT))
+      self.assertFalse(_ioniq6_highway_damping(tagged, ControllerMode.STARPILOT))  # wat: disabled in favor of weave damping
       self.assertFalse(_ioniq6_highway_damping(tagged, ControllerMode.STANDARD))
       tagged.steerControlType = 'angle'
       self.assertFalse(_ioniq6_highway_damping(tagged, ControllerMode.STARPILOT))
@@ -228,7 +228,7 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
     self.assertFalse(controller(stock).starpilot_extension.policy.damp_pulses)
     lac = controller(tagged)
     policy = lac.starpilot_extension.policy
-    self.assertTrue(policy.damp_pulses)
+    self.assertFalse(policy.damp_pulses)  # wat: disabled to preserve verified weave-damping baseline
     for speed in (3., 12., 33.):
       for sign in (-1, 1):
         self.assertEqual(policy.damp_correction(0., speed), 0.)
@@ -252,14 +252,14 @@ class Ioniq6TorqueSourceTests(unittest.TestCase):
     _, cp = ioniq_long_candidate()
     lac = LatControlTorque(cp.as_reader(), CarInterface(cp), DT_CTRL)
     policy = lac.starpilot_extension.policy
+    self.assertFalse(policy.damp_pulses)  # wat: disabled to preserve verified weave-damping baseline
     vm = VehicleModel(cp)
     cs = CarState.new_message(vEgo=33.)
     params = SimpleNamespace(angleOffsetDeg=0., roll=0.)
-    for active, pressed, reset in ((True, False, False), (True, True, True), (True, False, True),
-                                    (True, False, False), (False, False, True)):
+    for active, pressed in ((True, False), (True, True), (True, False), (False, False)):
       cs.steeringPressed = pressed
       torque, _, state = lac.update(active, cs, vm, params, False, .0001, False, .3)
-      self.assertEqual(policy.correction_torque is None, reset)
+      self.assertIsNone(policy.correction_torque)
       self.assertAlmostEqual(torque, state.output)
       if not active:
         self.assertEqual(torque, 0.)

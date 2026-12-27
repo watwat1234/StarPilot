@@ -480,7 +480,7 @@ class StatusEdge:
     elif resized or role != self.sweep.role or self.sweep.started is not None:
       self._update_sweep(role, resized, single_lap, animate)
       rl.update_texture(self.texture, self.sweep.pixels)
-    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
+    phase_offset = self._border_rotate.update(animate and not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
     assert self.shader is not None
     rl.begin_shader_mode(self.shader)
     try:
@@ -551,7 +551,7 @@ class StatusEdge:
       self._update_sweep(role, resized, single_lap, animate)
       changed = True
 
-    phase_offset = self._border_rotate.update(not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
+    phase_offset = self._border_rotate.update(animate and not warning and role in COLORS and self.sweep.started is None, rl.get_time())  # wat: border ambient rotate
     shift = software_shift(phase_offset, SAMPLES)  # wat: border ambient rotate
     tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b, tint.a) for tint in halves)  # wat: blindspot border fade
     effect_key = effects if has_half_effect else None  # wat: blindspot border shape

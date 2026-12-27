@@ -342,3 +342,45 @@ def test_software_path_rotates_solid_and_aa_pixels_freezes_and_layers_blindspot(
     now += 0.5
     edge.draw(rect, 16, 6, cruise, False)
     assert edge._software_shift == 0
+
+
+def test_disable_border_animations_freezes_ambient_rotation():
+  rect = rl.Rectangle(10, 10, 460, 220)
+  cruise = rl.Color(*CRUISE, 255)
+  disabled = {'disableBorderAnimations': True}
+
+  # Software path
+  edge_sw = StatusEdge()
+  now = 0.0
+  cpu = SimpleNamespace(software=True, target_raylib=lambda: None, blit=lambda *_args: None)
+  with patch.object(rl, 'cpu', cpu, create=True), \
+       patch.object(rl, 'get_time', side_effect=lambda: now):
+    edge_sw.draw(rect, 16, 6, cruise, False, customization=disabled)
+    now = 0.8
+    edge_sw.draw(rect, 16, 6, cruise, False, customization=disabled)
+    assert edge_sw._border_rotate.phase_offset == 0.0
+    assert edge_sw._software_shift == 0
+
+  # GPU path
+  edge_gl = StatusEdge(headless_context=True)
+  now = 0.0
+  with patch.object(rl, 'cpu', None, create=True), \
+       patch.object(rl, 'get_time', side_effect=lambda: now), \
+       patch.object(rl, 'load_shader_from_memory', return_value=object()), \
+       patch.object(rl, 'get_shader_location', return_value=3), \
+       patch.object(rl, 'gen_image_color', return_value=object()), \
+       patch.object(rl, 'load_texture_from_image', return_value=SimpleNamespace(id=1)), \
+       patch.object(rl, 'unload_image'), \
+       patch.object(rl, 'set_texture_filter'), \
+       patch.object(rl, 'set_texture_wrap'), \
+       patch.object(rl, 'update_texture'), \
+       patch.object(rl, 'begin_shader_mode'), \
+       patch.object(rl, 'end_shader_mode'), \
+       patch.object(rl, 'rl_draw_render_batch_active'), \
+       patch.object(rl, 'set_shader_value'), \
+       patch.object(rl, 'draw_texture_pro'):
+    edge_gl.draw(rect, 16, 6, cruise, False, customization=disabled)
+    now = 0.8
+    edge_gl.draw(rect, 16, 6, cruise, False, customization=disabled)
+    assert edge_gl._border_rotate.phase_offset == 0.0
+    assert edge_gl._uploaded_phase == 0.0

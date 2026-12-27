@@ -591,10 +591,10 @@ def test_media_batch_keeps_owner_and_authority_checks(owner):
   media.publish(b'first', position=0., keyframe=True)
   media.publish(b'second', position=.05, keyframe=False)
   value.status.update(target='web', mediaReady=True)
-  request = {'op': 'media', 'sessionId': state['sessionId'], 'clientId': CLIENT, 'epoch': 1, 'sequence': 1, 'count': 8}
+  request = {'op': 'media', 'sessionId': state['sessionId'], 'clientId': CLIENT, 'epoch': 1, 'sequence': 1, 'count': 24}
   assert [row['sequence'] for row in value.dispatch(request)['fragments']] == [1, 2]
   assert not (value.session_dir / 'media.json').exists()
-  for invalid in (0, 9, True):
+  for invalid in (0, 25, True):
     with pytest.raises(Rejected, match='invalid request'):
       value.dispatch({**request, 'count': invalid})
   with pytest.raises(Rejected):

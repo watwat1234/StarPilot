@@ -40,7 +40,7 @@ CONTROL_SECONDS = 15.0
 STOP_GRACE_SECONDS = 1.5
 DISPLAY_KEYS = (
   'OnroadCustomizations', 'IsMetric', 'CameraView', 'DriverCamera', 'AlwaysOnDM', 'HidePersonalityAlerts', 'DeveloperSidebar',
-  'ShowBrakeStatus', 'PedalsOnUI', 'StockConfidenceBallWidget', 'HideLeadMarker', 'LeadInfo', 'LeadInfoMode',
+  'ShowBrakeStatus', 'WheelBrakeLights', 'BrakeLightVehicles', 'PedalsOnUI', 'StockConfidenceBallWidget', 'HideLeadMarker', 'LeadInfo', 'LeadInfoMode',
   'BlindSpotMetrics', 'SignalMetrics', 'ShowSpeedLimits', 'UseVienna', 'ShowCSCStatus', 'PIPPreviewEnabled',
   'PIPPreviewMask', 'PIPPreviewShowOnBlinker', 'PIPPreviewShowOnBSM', 'PIPPreviewInvert',
 )
@@ -426,9 +426,10 @@ class ReplayOwner:
     return self._snapshot(client)
 
   def _media(self, request):
+    from openpilot.starpilot.replay.media import MAX_BATCH_FRAGMENTS, media_descriptor, web_media_dir
     fields = {'op', 'sessionId', 'clientId', 'epoch', 'sequence'}
     count = request.get('count', 1)
-    if (set(request) not in (fields, fields | {'count'}) or type(count) is not int or not 1 <= count <= 8 or
+    if (set(request) not in (fields, fields | {'count'}) or type(count) is not int or not 1 <= count <= MAX_BATCH_FRAGMENTS or
         any(type(request.get(key)) is not int or request[key] < 0 for key in ('epoch', 'sequence'))):
       raise Rejected('invalid_request')
     self._owned(request)
@@ -437,7 +438,6 @@ class ReplayOwner:
       raise Rejected('not_offroad')
     if self.status.get('target') != 'web' or request['epoch'] != self.status['epoch'] or not self.status.get('mediaReady'):
       raise Rejected('epoch_changed')
-    from openpilot.starpilot.replay.media import media_descriptor, web_media_dir
     directory = self.session_dir
     if directory is None:
       raise Rejected('session_changed')

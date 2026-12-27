@@ -281,5 +281,25 @@ try {
 
 assert.match(RouteWorkspace.template, /<RoutePlayer v-else-if="viewMode === 'footage' && !remote" ref="footage"/)
 assert.match(RouteWorkspace.template, /<CameraViewer v-else-if="viewMode === 'footage'" ref="footage"/)
+
+// Remote footage plays one segment at a time: at its end, move to the next segment that has the chosen camera.
+{
+  assert.match(RouteWorkspace.template, /<CameraViewer [^>]*@ended="nextFootage"/)
+  const files = [{ qcamera: true, fcamera: true }, { qcamera: true }, { qcamera: true, fcamera: true }, { qcamera: true }]
+  const workspace = mount(RouteWorkspace, { routeId: route, remote: true, initialMode: 'footage' })
+  workspace.route = { segments: files.map((files, number) => ({ number, files })) }
+  workspace.segmentNumber = 0
+  workspace.camera = 'fcamera'
+  workspace.nextFootage()
+  await flush()
+  assert.equal(workspace.segmentNumber, 2, 'skips a segment without this camera')
+  workspace.nextFootage()
+  await flush()
+  assert.equal(workspace.segmentNumber, 2, 'stops when no later segment has this camera')
+  workspace.camera = 'qcamera'
+  workspace.nextFootage()
+  await flush()
+  assert.equal(workspace.segmentNumber, 3)
+}
 assert.equal(typeof RoutePlayer.methods.pause, 'function', 'deleting videos pauses the player first')
 console.log('Route player: clock, stops, timeline requests, drags, switches, fallback and failures passed')

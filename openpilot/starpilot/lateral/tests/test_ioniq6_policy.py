@@ -110,6 +110,11 @@ class Ioniq6PolicyTests(unittest.TestCase):
     controller.update_torque_parameters(3.2, 0.01, 0.10)
     self.assertEqual(controller.pid._k_p, [[0.0], [0.6]])
 
+  # wat: our offline latAccelFactor is already tuned; upstream's 1.22 on top would cut steering torque. Catches a merge restoring it.
+  def test_factor_multiplier_stays_at_one(self):
+    self.assertEqual(tune.IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT, 1.0)
+    self.assertEqual(tune.Ioniq6TorquePolicy.FACTOR_MULT, 1.0)
+
   # The frozen vectors were recorded with the old 1.22 factor multiplier.
   @mock.patch.object(tune, "IONIQ_6_BASE_LAT_ACCEL_FACTOR_MULT", 1.22)
   @mock.patch.object(tune.Ioniq6TorquePolicy, "FACTOR_MULT", 1.22)

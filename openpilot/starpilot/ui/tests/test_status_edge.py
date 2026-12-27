@@ -218,8 +218,8 @@ def test_border_preferences_keep_gradients_and_side_indicators(monkeypatch, comp
   halves = (border.rl.Color(255, 0, 0, 255), None)
   samples = []
 
-  def capture(rect, stroke, roundness, role, warning, single_lap, pulse, sides, animate):
-    assert sides is halves
+  def capture(rect, stroke, roundness, role, warning, single_lap, pulse, sides, _effects, _has_half_effect, animate):
+    assert sides == halves
     edge._update_sweep(role, False, single_lap, animate)
     samples.append(pulse)
 

@@ -221,6 +221,8 @@ const REASONS = {
   independent_actual_tracking_stable: "Your saved steering adjustments are kept. Auto Learn continues reviewing your drives.",
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
+  trial_drive_never_reviewed: "The trial drive could not be reviewed, so the prior tune was restored. This change can be tried again.",
+  trial_drive_waiting_for_review: "This was not the trial drive, so it did not count. Auto Learn judges the trial on its own drive.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
   analyzing_last_completed_drive: "Reading the completed drive.",
   verifying_recorded_drive: "The sections were read. Auto Learn is verifying the recording.",

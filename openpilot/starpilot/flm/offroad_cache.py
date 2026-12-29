@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -11,6 +12,7 @@ MAX_DOCUMENT = 4 * 1024 * 1024
 MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
+LOCAL_ROUTE = re.compile(r'[0-9a-f]{8}--[0-9a-f]{10}')
 
 
 def _pairs(rows):
@@ -184,8 +186,11 @@ class AssessmentCache:
     self._capacity(4 * MAX_DOCUMENT, files=4)
     return removed
 
-  def claim_trial(self, digest, session):
-    """Durably consume one provisional start; any previous claim refuses."""
+  def claim_trial(self, digest, session, route=None):
+    """Durably consume one provisional start; any previous claim refuses.
+
+    The route only tells the parked review which drive to judge. It is optional.
+    """
     if (
       type(digest) is not str
       or len(digest) != 64
@@ -193,11 +198,15 @@ class AssessmentCache:
       or type(session) is not str
       or len(session) != 32
       or session.strip('0123456789abcdef')
+      or route is not None and (type(route) is not str or not LOCAL_ROUTE.fullmatch(route))
     ):
       raise ValueError('Exact trial analysis and source session required')
     self._owned()
     name = 'trial-' + digest + '.json'
-    raw = json.dumps({'analysis_sha256': digest, 'vehicle_session': session}, sort_keys=True, separators=(',', ':')).encode()
+    claim = {'analysis_sha256': digest, 'vehicle_session': session}
+    if route is not None:
+      claim['route'] = route
+    raw = json.dumps(claim, sort_keys=True, separators=(',', ':')).encode()
     if os.path.lexists(self.directory / name):
       return False
     self._capacity(len(raw), files=0)
@@ -216,6 +225,20 @@ class AssessmentCache:
     finally:
       os.close(fd)
     return self._read(name) == raw
+
+  def trial_started(self, digest):
+    return os.path.lexists(self.directory / ('trial-' + digest + '.json'))
+
+  def trial_route(self, digest):
+    """The drive that consumed this trial, or None for a missing, older or damaged claim."""
+    try:
+      claim = json.loads(self._read('trial-' + digest + '.json', 4096), object_pairs_hook=_pairs)
+    except (OSError, ValueError, RecursionError):
+      return None
+    if type(claim) is not dict or claim.get('analysis_sha256') != digest:
+      return None
+    route = claim.get('route')
+    return route if type(route) is str and LOCAL_ROUTE.fullmatch(route) else None
 
   @staticmethod
   def _checkpoint(value):

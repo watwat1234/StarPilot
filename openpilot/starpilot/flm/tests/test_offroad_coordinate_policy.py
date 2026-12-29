@@ -1051,7 +1051,7 @@ class TestBoundedInconclusiveTrialLifecycle(unittest.TestCase):
     from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
     from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
-    receipt = RouteReceipt('declared-inconclusive-' + digit, digit * 64, (), 'a' * 64, 1, 2, 100 + int(digit, 16), ())
+    receipt = RouteReceipt(f'{int(digit, 16):08x}--aaaaaaaaaa', digit * 64, (), 'a' * 64, 1, 2, 100 + int(digit, 16), ())
     inventory = {'routeId': receipt.route_id}
     assessment = CompletedAssessment(receipt, (), {}, SimpleNamespace(carFingerprint='declared-unit-car'), (), inventory)
 
@@ -1081,17 +1081,17 @@ class TestBoundedInconclusiveTrialLifecycle(unittest.TestCase):
         row = decode(raw)['routeSurfaces'][scope().key()]
         digest = row['analysis_sha256']
         digests.append(digest)
+        worker, inventory = self.worker(params, cache, directory, digit)
         with patch('openpilot.starpilot.flm.offroad_runtime.configuration_data', return_value=(scope(), (), ())):
           owner, status = configure(None, None, SimpleNamespace(), params, manual_status='not_configured')
           self.assertIsNotNone(owner)
           assert owner is not None
           self.assertFalse(owner.frame_allowed, 'A saved retry cannot supply a frame permission')
           self.assertEqual(status, 'configured_pending_actual_stage')
-          self.assertTrue(cache.claim_trial(digest, digit * 32))
+          self.assertTrue(cache.claim_trial(digest, digit * 32, inventory['routeId']))
           blocked, status = configure(None, None, SimpleNamespace(), params, manual_status='not_configured')
           self.assertIsNone(blocked, 'Every trial attempt stays one-use until parked assessment')
           self.assertEqual(status, 'provisional_trial_already_started')
-        worker, inventory = self.worker(params, cache, directory, digit)
         with patch.object(module, 'latest_route', return_value=inventory):
           result = worker.run_once()
           saved_raw = read_saved(params, KEY, MAX_BYTES)[0]

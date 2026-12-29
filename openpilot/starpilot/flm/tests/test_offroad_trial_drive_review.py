@@ -203,6 +203,15 @@ class TestTrialDriveReview(unittest.TestCase):
                                                    is_latest=True, unreviewed=[])
       self.assertEqual(outcome['outcome'], 'pending')
 
+  def test_an_unjudged_trial_waits_for_unreviewed_drives_unless_a_stop_is_known(self):
+    # A trial without any recorded drive or boundary may be in every unreviewed drive.
+    for trial, trial_route in (({}, None), ({'configured_after_route': name(1)}, None), ({'configured_after_route': name(1)}, name(2))):
+      for withdrawn, reason in ((False, 'trial_drive_waiting_for_review'), (True, 'onroad_quality_guard_withdrew_map')):
+        with self.subTest(trial=trial, trial_route=trial_route, withdrawn=withdrawn):
+          outcome = worker.review_without_trial_drive(self.car.row, trial, trial_route, SimpleNamespace(route_id=name(4), completed_wall_ns=10**6),
+                                                       withdrawn=withdrawn, is_latest=True, unreviewed=[name(3)])
+          self.assertEqual(outcome['reason'], reason)
+
   def test_an_inconclusive_trial_drive_allows_one_more_start_only_after_its_review(self):
     self.assertTrue(self.car.drive(2))
     self.assertFalse(self.car.drive(3))
@@ -298,9 +307,37 @@ class TestTrialDriveReview(unittest.TestCase):
   def test_a_trial_drive_too_long_to_review_does_not_block_newer_drives(self):
     self.car.drive(2, groups=better(), recording='too_long')
     self.car.drive(3)
-    self.car.review(steps=2)
-    self.assertEqual(self.car.reviewed, [2, 3])
+    self.car.review()
+    self.assertEqual(self.car.reviewed[:2], [2, 3])
     self.assert_rolled_back('trial_drive_never_reviewed', retry=True)
+
+  def test_a_bad_newer_drive_cannot_leave_a_lost_trial_waiting(self):
+    for lost in ('missing', 'partial'):
+      for recording in ('too_long', 'unreadable', 'partial', 'bad_directory'):
+        with self.subTest(lost=lost, recording=recording), tempfile.TemporaryDirectory() as directory:
+          self.car = Car(directory)
+          self.car.drive(2, groups=better(), recording=lost)
+          self.car.drive(3, recording=recording)
+          self.car.drive(4)
+          self.car.review()
+          self.assert_rolled_back('trial_drive_never_reviewed', retry=True)
+    # The recorder restarted mid-trial, and the second recording is partial but holds the stop.
+    self.car = Car(self.enterContext(tempfile.TemporaryDirectory()))
+    self.car.drive(2, recording='missing')
+    self.car.drives[3] = {'groups': (), 'stops': self.car.stop(), 'recording': 'partial', 'completed': 103}
+    self.car.drive(4)
+    self.car.review()
+    self.assert_rolled_back('onroad_quality_guard_withdrew_map', retry=False)
+
+  def test_a_drive_too_long_to_review_does_not_block_older_drives_without_a_trial(self):
+    self.car.drive(2, groups=better())
+    self.car.review()
+    self.assertEqual(self.car.row['state'], 'accepted_after_drive')
+    self.car.drive(3)
+    self.car.drive(4, recording='too_long')
+    self.car.review()
+    self.assertEqual(self.car.reviewed.count(4), 1)
+    self.assertIn(3, self.car.reviewed)
 
   def test_a_cancelled_trial_review_is_retried(self):
     self.car.drive(2, groups=better())
@@ -340,18 +377,18 @@ class TestTrialDriveReview(unittest.TestCase):
     self.assertIsNone(guard.stopped)
     self.assertFalse(guard.start_trial())
 
-  def test_queue_order_keeps_the_latest_drive_and_every_other_drive_newest_first(self):
+  def test_queue_order_keeps_drives_newest_first_and_reviews_the_latest_last(self):
     routes = [{'routeId': name(n), 'segments': [{'files': {'rlog': 'x'}}]} for n in range(20, 12, -1)]
     with patch.object(worker, 'route_inventory', side_effect=AssertionError('A trial in the queue needs no scan')):
       self.assertEqual(worker.trial_drives_first(Path('/'), routes, set()), (routes, routes))
       newest, order = worker.trial_drives_first(Path('/'), routes, {name(15)})
     self.assertEqual(newest, routes)
-    self.assertEqual(order, [routes[5], *routes[:5], *routes[6:]])
+    self.assertEqual(order, [routes[5], *routes[1:5], *routes[6:], routes[0]])
     old = {'routeId': name(2), 'segments': [{'files': {'rlog': 'x'}}]}
     with patch.object(worker, 'route_inventory', return_value={'routes': [*routes, old], 'routeErrors': []}):
       newest, order = worker.trial_drives_first(Path('/'), routes, {name(2)})
     self.assertEqual(newest, [*routes[:7], old])
-    self.assertEqual(order, [old, *routes[:7]])
+    self.assertEqual(order, [old, *routes[1:7], routes[0]])
     # Stale trials of other setups must not push out the most recent one.
     trials = [{'routeId': name(n), 'segments': [{'files': {'rlog': 'x'}}]} for n in range(2, 11)]
     with patch.object(worker, 'route_inventory', return_value={'routes': [*trials, *routes], 'routeErrors': []}):

@@ -282,7 +282,8 @@ def trial_drives_first(root, queue, trials):
   rest = sorted(queue[1:] + older, key=lambda route: (counter - int(route['routeId'].split('--')[0], 16)) % 2**32)
   kept = ([route for route in rest if route['routeId'] in trials] + [route for route in rest if route['routeId'] not in trials])[:MAX_CHECKPOINTS - 1]
   newest = [latest] + [route for route in rest if route in kept]
-  return newest, sorted(newest, key=lambda route: route['routeId'] not in trials)
+  # The latest drive goes last: it can end an unjudged trial only once every other drive has been reviewed.
+  return newest, sorted(newest, key=lambda route: 0 if route['routeId'] in trials else 2 if route is latest else 1)
 
 
 def route_follows(route_id, boundary):
@@ -871,7 +872,7 @@ class OffroadWorker:
     self.pending_input = None
     self._refresh_recording = None
     self.pending_latest = None
-    self.trial_deadline = None
+    self.review_deadline = 0.0
     self.pending_logger = None
     self.skipped_routes = []
     self.pending_failure_data = None
@@ -929,8 +930,8 @@ class OffroadWorker:
     # Settings/source/code changes create a different fingerprint. Onroad
     # cancellation never marks a new drive completed or writes a tune.
     pending, self.pending_failure_data = self.pending_failure_data, None
-    # A trial drive goes first, so retrying one that is too long to review would block every newer drive.
-    out_of_time = self.trial_deadline is not None and time.monotonic() > self.trial_deadline
+    # Retrying a drive that is too long to review would block every drive after it.
+    out_of_time = time.monotonic() > self.review_deadline
     if (self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) and not out_of_time
         or not self.permitted()):
       return
@@ -1022,7 +1023,7 @@ class OffroadWorker:
       self._refresh_recording = None
     retained_input = None
     self.pending_input = (route, fingerprint)
-    self.trial_deadline = time.monotonic() + MAX_ANALYSIS_SECONDS if route['routeId'] in trials else None
+    self.review_deadline = time.monotonic() + MAX_ANALYSIS_SECONDS
     revisions = source_revisions(self.root, route)
     state = {}
 

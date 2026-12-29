@@ -959,6 +959,7 @@ class OffroadWorker:
       'road_improvement_confirmed': False,
       'source_is_latest': route == self.pending_latest,
       'route_skipped': isinstance(error, RouteInputError),
+      'out_of_time': out_of_time,
       'skipped_routes': list(self.skipped_routes),
     }
     if pending is not None and not isinstance(error, RouteInputError):
@@ -1011,6 +1012,7 @@ class OffroadWorker:
       fingerprint = latest_fingerprint
       completed = checkpoints[fingerprint]
       if (self.evidence_bank is not None and not completed.get('route_skipped') and not completed.get('partial_drive')
+          and not completed.get('out_of_time')
           and completed.get('analysis_counts', {}).get('active_lateral_request_rows') != 0
           and completed.get('evidence_revision') != self.evidence_bank.revision()):
         route, position = latest, 0
@@ -1443,6 +1445,10 @@ class OffroadWorker:
       for group, cohort, proposal in choices:
         selected_profile_windows = cohort['whole_windows']
         offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
+        if route != latest and latest_fingerprint not in checkpoints:
+          # Another setup's undecided trial puts the latest drive last, and that drive may refuse this change.
+          reason = 'newest_drive_must_be_reviewed_first'
+          break
         blocked = rejected_trial_change(self.cache, row, proposal)
         if blocked:
           reason = 'same_rejected_change_requires_different_evidence_or_reset'

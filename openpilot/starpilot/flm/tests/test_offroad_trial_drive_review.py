@@ -19,9 +19,9 @@ from openpilot.starpilot.flm.offroad_quality import from_configuration
 from openpilot.starpilot.flm.offroad_route import MAX_ANALYSIS_SECONDS, PartialRouteReceipt, RouteInputCancelled, RouteInputError, RouteReceipt
 from openpilot.starpilot.flm.offroad_runtime import configure
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteStorage
-from openpilot.starpilot.flm.offroad_surface import stop_marker
+from openpilot.starpilot.flm.offroad_surface import REVISION, stop_marker
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as fixtures
-from openpilot.starpilot.flm.tests.test_offroad_backend import scope, values
+from openpilot.starpilot.flm.tests.test_offroad_backend import scope, trial as declared_trial, values
 from openpilot.starpilot.saved_source import read_saved
 
 
@@ -338,6 +338,50 @@ class TestTrialDriveReview(unittest.TestCase):
     self.car.review()
     self.assertEqual(self.car.reviewed.count(4), 1)
     self.assertIn(3, self.car.reviewed)
+
+  def test_a_drive_too_long_to_review_is_not_read_again_for_new_evidence(self):
+    self.car.drive(2, groups=better())
+    self.car.review()
+    self.car.drive(3)
+    self.car.drive(4, recording='too_long')
+    # Every completed review adds evidence, which normally refreshes the latest drive's review.
+    self.car.worker.evidence_bank = SimpleNamespace(revision=lambda: str(sum(number != 4 for number in self.car.reviewed)))
+    self.car.worker.assessor = lambda *args, evidence_bank, history_identity, **kwargs: self.car.assess(*args, **kwargs)
+    self.car.review()
+    self.assertEqual(self.car.reviewed, [4, 3])
+
+  def test_another_setups_undecided_trial_does_not_let_an_older_drive_overrule_the_latest(self):
+    now = replace(scope(), controller_revision='updated-controller')
+    record = declared_trial()
+    before = record['before']
+    group = {'original_metadata': {'route_values': tuple(values().items()), 'route_revision': REVISION, 'controller_mode': 'starpilot',
+                                   'route_scope': now.key()},
+             'original_context_sha256': 'f' * 64, 'original_tracking_context_sha256': 'f' * 64,
+             'selected_original_windows': record['gross_baseline'],
+             'cohorts': [{'cohort': 'declared', 'whole_windows': 6, 'training': dict(before['training'], reference_rms=.05),
+                          'heldout': dict(before['heldout'], reference_rms=.05),
+                          'proposal': {'parameter': 'center_taper_max', 'delta': .01, 'values': values(.01)}}]}
+    for recording in ('missing', 'complete'):
+      for refused in (True, False):
+        with self.subTest(recording=recording, refused=refused), tempfile.TemporaryDirectory() as directory:
+          car = Car(directory)
+          car.drive(2, recording=recording)
+          for number in (3, 4, 5):
+            car.drives[number] = {'groups': (), 'stops': (), 'recording': 'complete', 'completed': 100 + number}
+          car.worker.scope_for = lambda cp, params: now
+          car.worker.assessor = lambda *args, car=car, **kwargs: replace(car.assess(*args, **kwargs), groups=(group,))
+          checked = []
+
+          def check(assessment, *args, checked=checked, refused=refused, **kwargs):
+            checked.append(assessment.receipt.route_id)
+            return {'qualified': not refused, 'windows': []}
+
+          car.worker.checker = check
+          car.review()
+          row = decode(read_saved(car.params, KEY, MAX_BYTES)[0])['routeSurfaces'].get(now.key())
+          self.assertEqual(checked[0], name(5), 'Only the latest drive may start a trial before it is reviewed')
+          self.assertEqual(row and row['state'], None if refused else 'ready_for_next_drive')
+          self.assertEqual(car.row['state'], 'ready_for_next_drive', 'The other setup is not judged')
 
   def test_a_cancelled_trial_review_is_retried(self):
     self.car.drive(2, groups=better())

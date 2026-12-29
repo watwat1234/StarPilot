@@ -209,6 +209,7 @@ const REASONS = {
   partial_drive_provisional_only: "Only intact, fully saved sections were reviewed. These suggestions will not change your tune automatically.",
   "candidate encoder clipping regression": "This change did not pass the steering-limit checks.",
   newer_drive_refused_same_adjustment: "A newer drive did not support this same adjustment. Auto Learn left the tune unchanged.",
+  newest_drive_must_be_reviewed_first: "A newer drive must be reviewed before this change can be tried. Auto Learn left the tune unchanged.",
   controller_checks_did_not_support_change: "This change did not pass the steering-command checks. Auto Learn kept your existing tune.",
   heldout_profile_does_not_support_training_step: "Part of the drive suggested this setting; separate windows did not confirm it.",
   independent_support_for_frozen_training_profile: "Separate parts of your drive support this suggestion. The controller checks must also pass before it is saved.",

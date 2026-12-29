@@ -449,7 +449,7 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     }
     if (route.configurationState === 'ready_for_next_drive')
       return { key: 'next-drive', tone: 'ready', title: 'Tune saved for the next drive', description: learningReason(
-        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive'].includes(route.reason)
+        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive', 'trial_drive_waiting_for_review'].includes(route.reason)
           ? route.reason : 'bounded_trial_configured_for_next_drive') }
     return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready', title: 'Completed drive analyzed', description: learningReason(route.reason) }
   }

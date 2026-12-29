@@ -365,6 +365,8 @@ for (const reason of ['trial_started_waiting_for_comparable_drive', 'trial_measu
     details: { ...ctx.report.current.details, 'Analysis decision': 'bounded_trial_configured_for_next_drive' } } }, false, false, '', true).description)
   assert.equal(ctx.currentApplied, false, 'A pending retry cannot fabricate applied or accepted steering')
 }
+ctx.report.current.reason = ctx.report.current.details['Analysis decision'] = 'trial_drive_waiting_for_review'
+assert.match(tunerStatus(ctx.report, false, false, '', true).description, /Auto Learn judges the trial on its own drive/)
 console.log('Inconclusive next-drive trials keep saved settings without fabricated application')
 
 // Complete, read-only dial advice is independent of automatic-tune approval.

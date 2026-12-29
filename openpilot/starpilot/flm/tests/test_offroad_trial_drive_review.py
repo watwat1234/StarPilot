@@ -3,6 +3,7 @@
 Real startup selection, claim, queue, review and storage. Recordings are declared unit observations.
 """
 
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import MAX_CHECKPOINTS, AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
 from openpilot.starpilot.flm.offroad_quality import from_configuration
-from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt, RouteInputError, RouteReceipt
+from openpilot.starpilot.flm.offroad_route import MAX_ANALYSIS_SECONDS, PartialRouteReceipt, RouteInputCancelled, RouteInputError, RouteReceipt
 from openpilot.starpilot.flm.offroad_runtime import configure
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteStorage
 from openpilot.starpilot.flm.offroad_surface import stop_marker
@@ -52,7 +53,7 @@ class Car:
            'source_start_ns': 1, 'source_end_ns': 2, 'analysis_sha256': self.cache.put(document), 'completed_wall_ns': 101,
            'sequence': 1, 'state': 'ready_for_next_drive'}
     assert RouteStorage(self.params).save(row, expected=None, authorized=lambda: True)
-    self.drives, self.starts, self.reviewed, self.largest_queue = {}, [], [], 0
+    self.drives, self.starts, self.reviewed, self.largest_queue, self.clock = {}, [], [], 0, 0.0
     self.worker = worker.OffroadWorker(self.params, directory, self.cache, permitted=lambda: True, assessor=self.assess,
       checker=lambda *args, **kwargs: {'qualified': True}, scope_for=lambda cp, params: scope())
 
@@ -84,8 +85,8 @@ class Car:
     return trial
 
   def inventory(self):
-    routes = [{'routeId': name(n), 'segments': [{'segmentName': name(n) + '--0', 'files': {'rlog': 'rlog.zst'}}]}
-              for n, drive in self.drives.items() if drive['recording'] in ('complete', 'partial', 'unreadable')]
+    routes = [{'routeId': name(n), 'segments': [{'segmentName': name(n) + '--0', 'files': {'rlog': drive['recording'] != 'log_missing'}}]}
+              for n, drive in self.drives.items() if drive['recording'] in ('complete', 'partial', 'unreadable', 'log_missing', 'too_long')]
     errors = [{'routeId': name(n), 'reason': 'declared bad directory'} for n, drive in self.drives.items() if drive['recording'] == 'bad_directory']
     return {'scanIncomplete': False, 'routes': routes, 'routeErrors': errors}
 
@@ -96,8 +97,13 @@ class Car:
     self.reviewed.append(number)
     if drive['recording'] in ('unreadable', 'bad_directory'):
       raise RouteInputError(route['routeId'], 'declared unreadable recording')
-    kind = PartialRouteReceipt if drive['recording'] == 'partial' else RouteReceipt
+    if drive['recording'] == 'too_long':
+      self.clock += MAX_ANALYSIS_SECONDS + 1
+      raise RouteInputCancelled('declared time limit')
+    assert drive['recording'] != 'log_missing' or not route['segments'], 'A gap must never be read as a complete recording'
+    kind = PartialRouteReceipt if drive['recording'] in ('partial', 'log_missing') else RouteReceipt
     receipt = kind(route['routeId'], f'{number:064x}', ((name(number), f'{number:064x}', 1),), scope().cp_sha256, 1, 2, drive['completed'], ())
+    route = next(row for row in self.inventory()['routes'] if row['routeId'] == route['routeId'])
     result = CompletedAssessment(receipt, (), {}, SimpleNamespace(carFingerprint='declared-unit-car'), (), route,
                                  quality_stop_markers=drive['stops'], stable_groups=drive['groups'])
     previous(result.cp)
@@ -121,6 +127,7 @@ class Car:
     with (patch.object(worker, 'latest_route', side_effect=lambda *args, **kwargs: self.latest()),
           patch.object(worker, 'route_inventory', side_effect=lambda root: self.inventory()),
           patch.object(worker, 'trial_drives_first', measured),
+          patch.object(worker, 'time', SimpleNamespace(monotonic=lambda: self.clock)),
           patch('openpilot.starpilot.flm.offroad_partial.partial_inventory',
                 side_effect=lambda root, route, **kwargs: next(r for r in self.inventory()['routes'] if r['routeId'] == route))):
       for _ in range(steps):
@@ -129,7 +136,7 @@ class Car:
           result = self.worker.run_once()
         except (RouteInputError, ValueError) as error:
           self.worker.record_failure(error)
-          assert steps < 100 or isinstance(error, RouteInputError), error
+          assert steps < 100 or isinstance(error, (RouteInputError, RouteInputCancelled)), error
         if len(self.reviewed) == before:
           return result
     assert steps < 100, 'Reviews never finished'
@@ -188,11 +195,12 @@ class TestTrialDriveReview(unittest.TestCase):
   def test_drives_before_the_trial_drive_never_resolve_or_count(self):
     saved = self.car.row
     outcome = worker.review_without_trial_drive(saved, {'configured_after_route': name(1)}, name(3),
-      SimpleNamespace(route_id=name(2), completed_wall_ns=10**6), withdrawn=False)
+      SimpleNamespace(route_id=name(2), completed_wall_ns=10**6), withdrawn=False, is_latest=False, unreviewed=[])
     self.assertEqual((outcome['outcome'], outcome['reason']), ('pending', 'trial_drive_waiting_for_review'))
     self.assertFalse(outcome['counts_as_new_drive'])
     for clock in (saved['completed_wall_ns'] - 1, saved['completed_wall_ns']):
-      outcome = worker.review_without_trial_drive(saved, {}, None, SimpleNamespace(route_id=name(9), completed_wall_ns=clock), withdrawn=True)
+      outcome = worker.review_without_trial_drive(saved, {}, None, SimpleNamespace(route_id=name(9), completed_wall_ns=clock), withdrawn=True,
+                                                   is_latest=True, unreviewed=[])
       self.assertEqual(outcome['outcome'], 'pending')
 
   def test_an_inconclusive_trial_drive_allows_one_more_start_only_after_its_review(self):
@@ -260,6 +268,71 @@ class TestTrialDriveReview(unittest.TestCase):
     self.assertEqual(self.car.row['state'], 'rolled_back')
     self.assertEqual(self.car.reason, 'onroad_quality_guard_withdrew_map')
 
+  def test_a_real_stop_in_another_unreviewed_drive_still_blocks_a_retry(self):
+    # An old or damaged claim names no drive, so the stop is found only by reviewing every possible drive.
+    self.car.drive(2, current_route='', stops=self.car.stop())
+    self.car.drive(3)
+    self.car.drive(4)
+    self.car.review()
+    self.assert_rolled_back('onroad_quality_guard_withdrew_map', retry=False)
+    # The recorder restarted mid-trial: the named recording is lost and the stop is in the second one.
+    for recording in ('missing', 'partial', 'unreadable'):
+      with self.subTest(recording=recording), tempfile.TemporaryDirectory() as directory:
+        self.car = Car(directory)
+        self.car.drive(2, recording=recording)
+        self.car.drives[3] = {'groups': (), 'stops': self.car.stop(), 'recording': 'complete', 'completed': 103}
+        self.car.drive(4)
+        self.car.review()
+        self.assert_rolled_back('onroad_quality_guard_withdrew_map', retry=False)
+
+  def test_a_trial_drive_with_a_missing_log_still_reports_its_stop_but_is_never_judged(self):
+    for stopped in (True, False):
+      with self.subTest(stopped=stopped), tempfile.TemporaryDirectory() as directory:
+        self.car = Car(directory)
+        self.car.drive(2, groups=better(), recording='log_missing', stops=self.car.stop() if stopped else ())
+        self.car.drive(3)
+        self.car.review()
+        self.assertEqual(self.car.reviewed[0], 2)
+        self.assert_rolled_back('onroad_quality_guard_withdrew_map' if stopped else 'trial_drive_never_reviewed', retry=not stopped)
+
+  def test_a_trial_drive_too_long_to_review_does_not_block_newer_drives(self):
+    self.car.drive(2, groups=better(), recording='too_long')
+    self.car.drive(3)
+    self.car.review(steps=2)
+    self.assertEqual(self.car.reviewed, [2, 3])
+    self.assert_rolled_back('trial_drive_never_reviewed', retry=True)
+
+  def test_a_cancelled_trial_review_is_retried(self):
+    self.car.drive(2, groups=better())
+    with patch.object(self.car.worker, 'assessor', side_effect=RouteInputCancelled('declared lost permission')):
+      self.car.review(steps=1)
+    self.assertEqual(self.car.cache.checkpoints(), [])
+    self.car.review()
+    self.assertEqual(self.car.row['state'], 'accepted_after_drive')
+
+  def test_a_counter_reset_cannot_leave_a_lost_trial_waiting_forever(self):
+    self.car.drive(0x50, recording='missing')
+    self.car.drive(0, completed=1000)
+    self.car.review()
+    self.assert_rolled_back('trial_drive_never_reviewed', retry=True)
+
+  def test_a_newer_trial_drive_of_another_setup_does_not_end_this_trial(self):
+    for groups, stopped, reason in ((better(), False, 'independent_actual_tracking_improved'),
+                                    (worse(), False, 'next_drive_observed_tracking_worse'),
+                                    (better(), True, 'onroad_quality_guard_withdrew_map')):
+      with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+        self.car = Car(directory)
+        self.car.drive(2, groups=groups, stops=self.car.stop() if stopped else ())
+        self.car.drive(3)
+        other = replace(scope(), cp_sha256='d' * 64)
+        digest = self.car.cache.put({'kind': 'next_drive_trial', 'declared': 'other setup'})
+        row = dict(self.car.row, scope=other.document(), analysis_sha256=digest)
+        assert RouteStorage(self.car.params).save(row, expected=read_saved(self.car.params, KEY, MAX_BYTES)[0], authorized=lambda: True)
+        self.assertTrue(self.car.cache.claim_trial(digest, 'e' * 32, name(3)))
+        self.car.review()
+        self.assertEqual(self.car.reviewed[0], 3)
+        self.assertEqual(self.car.reason, reason)
+
   def test_a_second_start_is_refused_and_stops_the_map(self):
     self.assertTrue(self.car.drive(2))
     with patch('openpilot.starpilot.flm.offroad_runtime.current_scope', return_value=scope()):
@@ -279,6 +352,12 @@ class TestTrialDriveReview(unittest.TestCase):
       newest, order = worker.trial_drives_first(Path('/'), routes, {name(2)})
     self.assertEqual(newest, [*routes[:7], old])
     self.assertEqual(order, [old, *routes[:7]])
+    # Stale trials of other setups must not push out the most recent one.
+    trials = [{'routeId': name(n), 'segments': [{'files': {'rlog': 'x'}}]} for n in range(2, 11)]
+    with patch.object(worker, 'route_inventory', return_value={'routes': [*trials, *routes], 'routeErrors': []}):
+      newest, order = worker.trial_drives_first(Path('/'), routes, {route['routeId'] for route in trials})
+    self.assertEqual(newest, [routes[0], *reversed(trials[2:])])
+    self.assertEqual(order, [*reversed(trials[2:]), routes[0]])
 
 
 if __name__ == '__main__':

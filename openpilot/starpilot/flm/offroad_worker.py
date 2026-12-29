@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
@@ -24,7 +25,7 @@ from openpilot.starpilot.flm.offroad_surface import REVISION, current_revision, 
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
-from openpilot.starpilot.flm.offroad_route import RouteInputCancelled
+from openpilot.starpilot.flm.offroad_route import RouteInputCancelled, MAX_ANALYSIS_SECONDS
 
 POLICY = 'bounded_provisional_next_drive_v1'
 RECORDED_ASSESSOR = analyze_latest
@@ -259,26 +260,33 @@ def started_trial_routes(cache, saved):
 
 
 def trial_drives_first(root, queue, trials):
-  """Return (newest first, review order), adding trial drives that are past the recent-drive limit."""
+  """Return (newest first, review order), adding trial drives that are incomplete or past the recent-drive limit."""
   if not trials:
     return queue, queue
   missing = trials - {route['routeId'] for route in queue}
   older = []
   if missing:
     inventory = route_inventory(root)
-    older = [route for route in inventory['routes']
-             if route['routeId'] in missing and route.get('segments') and all(s['files']['rlog'] for s in route['segments'])]
-    older += [{'routeId': error['routeId'], 'segments': [], 'selection_error': error['reason']}
-              for error in inventory.get('routeErrors', ()) if error['routeId'] in missing]
+    errors = [(error['routeId'], error['reason']) for error in inventory.get('routeErrors', ())]
+    for route in inventory['routes']:
+      if route.get('segments') and all(s['files']['rlog'] for s in route['segments']):
+        older += [route] if route['routeId'] in missing else []
+      else:
+        errors.append((route['routeId'], 'Original dense recording is incomplete'))
+    # Without segments, only the partial review can read it: it can report a stop, but never judge the trial.
+    older += [{'routeId': name, 'segments': [], 'selection_error': reason} for name, reason in errors if name in missing]
   # More than MAX_CHECKPOINTS drives would evict each other's results and never finish.
-  latest, rest = queue[0], queue[1:] + older
+  latest = queue[0]
+  name = latest['routeId']
+  counter = int(name.split('--')[0], 16) if type(name) is str and LOCAL_ID.fullmatch(name) else latest.get('loggerCounter') or 0
+  rest = sorted(queue[1:] + older, key=lambda route: (counter - int(route['routeId'].split('--')[0], 16)) % 2**32)
   kept = ([route for route in rest if route['routeId'] in trials] + [route for route in rest if route['routeId'] not in trials])[:MAX_CHECKPOINTS - 1]
   newest = [latest] + [route for route in rest if route in kept]
   return newest, sorted(newest, key=lambda route: route['routeId'] not in trials)
 
 
 def route_follows(route_id, boundary):
-  if not LOCAL_ID.fullmatch(route_id) or not LOCAL_ID.fullmatch(boundary):
+  if type(route_id) is not str or not LOCAL_ID.fullmatch(route_id) or not LOCAL_ID.fullmatch(boundary):
     return False
   return 0 < (int(route_id.split('--')[0], 16) - int(boundary.split('--')[0], 16)) % 2**32 < 2**31
 
@@ -287,16 +295,19 @@ def outcome_without_comparison(outcome, reason):
   return {'outcome': outcome, 'reason': reason, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': []}
 
 
-def review_without_trial_drive(row, trial, trial_route, receipt, *, withdrawn):
+def review_without_trial_drive(row, trial, trial_route, receipt, *, withdrawn, is_latest, unreviewed):
   """A started trial is judged only on its own drive; this receipt is another drive.
 
-  Trial drives are reviewed first, so reaching a newer drive means that the trial's
-  drive is gone, unreadable, or already reviewed without a verdict. The trial cannot
-  start again, so waiting longer would leave the car without any saved tune.
+  Once every drive that could hold the trial or its stop has been reviewed, the trial's
+  drive is gone, unreadable, or gave no verdict. The trial cannot start again, so waiting
+  longer would leave the car without any saved tune.
   """
   boundary = trial_route or trial.get('configured_after_route')
-  newer = receipt.completed_wall_ns > row['completed_wall_ns'] and (boundary is None or route_follows(receipt.route_id, boundary))
-  if not newer:
+  # The latest drive stays newer when a counter reset breaks the drive numbering.
+  newer = receipt.completed_wall_ns > row['completed_wall_ns'] and (
+    is_latest or boundary is None or route_follows(receipt.route_id, boundary))
+  waiting = not withdrawn and any(boundary is None or name == trial_route or route_follows(name, boundary) for name in unreviewed)
+  if not newer or waiting:
     return dict(outcome_without_comparison('pending', 'trial_drive_waiting_for_review'), counts_as_new_drive=False)
   return outcome_without_comparison('rolled_back', 'onroad_quality_guard_withdrew_map' if withdrawn else 'trial_drive_never_reviewed')
 
@@ -860,6 +871,7 @@ class OffroadWorker:
     self.pending_input = None
     self._refresh_recording = None
     self.pending_latest = None
+    self.trial_deadline = None
     self.pending_logger = None
     self.skipped_routes = []
     self.pending_failure_data = None
@@ -917,7 +929,10 @@ class OffroadWorker:
     # Settings/source/code changes create a different fingerprint. Onroad
     # cancellation never marks a new drive completed or writes a tune.
     pending, self.pending_failure_data = self.pending_failure_data, None
-    if self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) or not self.permitted():
+    # A trial drive goes first, so retrying one that is too long to review would block every newer drive.
+    out_of_time = self.trial_deadline is not None and time.monotonic() > self.trial_deadline
+    if (self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) and not out_of_time
+        or not self.permitted()):
       return
     route, fingerprint = self.pending_input
     if (self._snapshot(route) != fingerprint or logger_marker(self.params) != self.pending_logger
@@ -980,8 +995,8 @@ class OffroadWorker:
       raise ValueError('Logger identity changed during route selection')
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
-    queue, review_order = trial_drives_first(self.root, pending_routes(self.root, latest, on_skip=self._skip_route),
-                                             started_trial_routes(self.cache, saved))
+    trials = started_trial_routes(self.cache, saved)
+    queue, review_order = trial_drives_first(self.root, pending_routes(self.root, latest, on_skip=self._skip_route), trials)
     latest_fingerprint = self._snapshot(latest)
     fingerprints = {}
     for route in review_order:
@@ -1007,6 +1022,7 @@ class OffroadWorker:
       self._refresh_recording = None
     retained_input = None
     self.pending_input = (route, fingerprint)
+    self.trial_deadline = time.monotonic() + MAX_ANALYSIS_SECONDS if route['routeId'] in trials else None
     revisions = source_revisions(self.root, route)
     state = {}
 
@@ -1345,7 +1361,9 @@ class OffroadWorker:
       elif started and not trial_drive and not quality_withdrawn(actual_drive, scope, row['values']):
         outcome = review_without_trial_drive(
           row, trial, trial_route, assessment.receipt,
-          withdrawn=any(result.get('withdrawn_trial') == row['analysis_sha256'] for result in checkpoints.values()))
+          withdrawn=any(result.get('withdrawn_trial') == row['analysis_sha256'] for result in checkpoints.values()),
+          is_latest=route == latest,
+          unreviewed=[other['routeId'] for other in queue if other != route and self._snapshot(other) not in checkpoints])
       else:
         outcome = assess_next_drive(trial, actual_drive, scope, trial_started=started, recorded_backlog=route != latest and not trial_drive,
                                     previous_segments=segments)

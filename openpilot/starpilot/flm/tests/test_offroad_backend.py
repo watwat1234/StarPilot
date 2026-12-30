@@ -73,6 +73,29 @@ class TestOffroadCache(unittest.TestCase):
     path = self.cache.directory / ('trial-' + digest + '.json')
     self.assertEqual(path.stat().st_mode & 0o777, 0o600)
     self.assertEqual(json.loads(path.read_bytes()), {'analysis_sha256': digest, 'vehicle_session': 'a' * 32})
+    self.assertTrue(self.cache.trial_started(digest))
+    self.assertIsNone(self.cache.trial_route(digest), 'A claim without a recorded drive still consumes the start')
+
+  def test_claim_names_its_drive_and_any_other_file_only_means_started(self):
+    digest, route = self.cache.put(trial()), '0000002a--0123456789'
+    self.assertFalse(self.cache.trial_started(digest))
+    self.assertIsNone(self.cache.trial_route(digest))
+    for wrong in ('', 'dongle|' + route, route + '\n', route.upper().replace('A', 'G'), 42):
+      with self.subTest(route=wrong), self.assertRaises(ValueError):
+        self.cache.claim_trial(digest, 'a' * 32, wrong)
+    self.assertFalse(self.cache.trial_started(digest))
+    self.assertTrue(self.cache.claim_trial(digest, 'a' * 32, route))
+    self.assertFalse(self.cache.claim_trial(digest, 'a' * 32, '0000002b--0123456789'))
+    self.assertEqual(AssessmentCache(self.cache.directory).trial_route(digest), route)
+    path = self.cache.directory / ('trial-' + digest + '.json')
+    claim = {'analysis_sha256': digest, 'vehicle_session': 'a' * 32}
+    for raw in (b'', b'{', b'[]', b'\xff', b'[' * 4000, b' ' * 5000, json.dumps(claim).encode(), json.dumps(dict(claim, route='../x')).encode(),
+                json.dumps(dict(claim, route=[route])).encode(), json.dumps(dict(claim, analysis_sha256='0' * 64, route=route)).encode()):
+      with self.subTest(raw=raw[:40]):
+        path.write_bytes(raw)
+        self.assertIsNone(self.cache.trial_route(digest))
+        self.assertTrue(self.cache.trial_started(digest))
+        self.assertFalse(self.cache.claim_trial(digest, 'c' * 32, route))
 
   def test_interrupted_claim_stays_consumed(self):
     for failure_at in (1, 2):
@@ -153,6 +176,9 @@ class TestOffroadCache(unittest.TestCase):
         first.observe(event, {}, control, now_ns=stamp)
       self.assertTrue(claim.exists(), 'The first valid current active route frame consumes the trial once')
       restarted = from_configuration(None, None, self.cache.directory, vehicle_session='b' * 32)
+      self.assertIsNone(restarted.stopped, 'Only steering with the started trial is a second start')
+      with patch('openpilot.starpilot.flm.offroad_quality.read_point', return_value=None):
+        restarted.observe(event, {}, control, now_ns=stamp)
       self.assertEqual(restarted.stopped, 'baseline_unavailable')
       owner = RouteEffects(scope(), tuple(values(0.01).items()), (), previous=tuple(values(0.005).items()))
       owner.observe_current_status(restarted.marker)

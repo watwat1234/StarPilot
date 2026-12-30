@@ -13,6 +13,7 @@ from openpilot.common.params import Params
 from openpilot.common.gps import get_gps_location_service
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
+from openpilot.system.rtc_clock import RtcClock
 
 try:
   from zoneinfo import ZoneInfo
@@ -207,10 +208,16 @@ def main() -> NoReturn:
   tz_tracker = None
   next_tz_check = 0.
 
+  rtc_clock = RtcClock()
+  rtc_clock.restore(set_time)
+
   while True:
     sm.update(1000)
 
-    pm.send('clocks', clock_message())
+    clock_msg = clock_message()
+    # log readers reject a drive whose valid clock jumps, as it does when GPS corrects a restored time
+    clock_msg.valid = clock_msg.valid and not rtc_clock.unconfirmed
+    pm.send('clocks', clock_msg)
 
     gps = sm[gps_location_service]
     gps_time = datetime.datetime.fromtimestamp(gps.unixTimestampMillis / 1000., datetime.UTC).replace(tzinfo=None)
@@ -219,7 +226,9 @@ def main() -> NoReturn:
                   gps.hasFix and min_date() <= gps_time <= MAX_DATE)
 
     if gps_usable:
+      rtc_clock.log_gps_correction(gps_time)
       set_time(gps_time)
+      rtc_clock.gps_set(gps_time)
       set_from_car_clock = False
 
       if not PC and time.monotonic() >= next_tz_check:
@@ -232,16 +241,18 @@ def main() -> NoReturn:
             tz_tracker.current = zone
         except (OSError, ValueError):
           cloudlog.exception("timed.failed_timezone_lookup")
-    elif not system_time_valid():
+    elif not system_time_valid() or rtc_clock.car_clock_due():
       car_local = read_car_clock(can_sock)
       car_utc = car_clock_to_utc(car_local, utc_offset) if car_local is not None else None
-      if car_utc is not None and min_date() <= car_utc <= MAX_DATE:
+      if car_utc is not None and min_date() <= car_utc <= MAX_DATE and not rtc_clock.keep_over_car_clock(car_utc, CAR_CLOCK_MAX_DRIFT):
         cloudlog.warning(f"timed: setting time from car clock: {car_utc} (offset {utc_offset})")
         set_time(car_utc)
         set_from_car_clock = True
 
-    # learn only against GPS/NTP time, never against a clock the car set
-    if system_time_valid() and not set_from_car_clock and time.monotonic() >= next_offset_learn:
+    rtc_clock.update()
+
+    # learn only against GPS/NTP time, never against a clock the car set or a restored one
+    if system_time_valid() and rtc_clock.trusted and not set_from_car_clock and time.monotonic() >= next_offset_learn:
       car_local = read_car_clock(can_sock)
       next_offset_learn = time.monotonic() + (CAR_CLOCK_LEARN_INTERVAL if car_local is not None else CAR_CLOCK_LEARN_RETRY)
       if car_local is not None:

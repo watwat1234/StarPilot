@@ -74,7 +74,7 @@ class TestRetainedTrialSources(unittest.TestCase):
     runner.assessor = assess
     runner.checker = lambda *args, **kwargs: {'qualified': qualified}  # Declared unit qualification, no native/road claim.
     row = decode(read_saved(params, KEY, MAX_BYTES)[0])['routeSurfaces'][scope().key()]
-    self.assertTrue(cache.claim_trial(row['analysis_sha256'], digit * 32))
+    self.assertTrue(cache.claim_trial(row['analysis_sha256'], digit * 32, route_id or inventory['routeId']))
     with patch.object(worker, 'latest_route', return_value=inventory):
       return runner.run_once()
 
@@ -252,9 +252,15 @@ class TestRetainedTrialSources(unittest.TestCase):
         result = self.drive(fixture, params, cache, directory, '3', groups=() if case == 'missing' else group,
                             qualified=case != 'native_refused', source_digit='2' if case == 'copied' else '' if case == 'no_segments' else None,
                             pooled=case == 'pooled', route_id=proof['source_receipt']['route_id'] if case == 'same_route' else None)
-        self.assertEqual(result['status'], 'ready_for_next_drive')
         row = decode(read_saved(params, KEY, MAX_BYTES)[0])['routeSurfaces'][scope().key()]
-        self.assertEqual(cache.get(row['analysis_sha256'])['neutral_native_drives'], 1)
+        review = cache.get(row['analysis_sha256'])
+        self.assertEqual(review['neutral_native_drives'], 1)
+        if case == 'copied':
+          # The trial's only drive cannot count, and the trial cannot start again.
+          self.assertEqual(result['status'], 'rolled_back')
+          self.assertEqual(review['reason'], 'trial_drive_never_reviewed')
+        else:
+          self.assertEqual(result['status'], 'ready_for_next_drive')
 
   def test_genuine_regression_and_safety_rollback_win_over_a_prior_neutral_drive(self):
     from openpilot.starpilot.flm.offroad_surface import stop_marker

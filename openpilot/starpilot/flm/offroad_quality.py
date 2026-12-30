@@ -8,7 +8,6 @@ Only complete, input-matched original windows can trigger a withdrawal.
 from collections import deque
 from collections.abc import Callable
 import math
-import os
 
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.offroad_evidence import cohort, read_point, RouteWindow, window_identity, tracking_metrics, window_demand
@@ -161,6 +160,19 @@ class TrialGuard:
     return self.marker
 
 
+def _current_route(params):
+  """The drive being recorded, or None. An unusable name never blocks the one-start claim."""
+  from openpilot.starpilot.flm.offroad_cache import LOCAL_ROUTE
+  from openpilot.starpilot.saved_source import read_saved
+
+  try:
+    raw, readable = read_saved(params, 'CurrentRoute', 180)
+    name = raw.decode() if readable and raw is not None else ''
+  except (OSError, ValueError):
+    return None
+  return name if LOCAL_ROUTE.fullmatch(name) else None
+
+
 def from_configuration(cp, params, cache_directory, *, vehicle_session):
   from openpilot.starpilot.flm.offroad_runtime import current_scope
   from openpilot.starpilot.flm.offroad_store import startup_row, KEY, MAX_BYTES
@@ -182,10 +194,10 @@ def from_configuration(cp, params, cache_directory, *, vehicle_session):
     trial = trial_document(cache, row['analysis_sha256'])
     guard = TrialGuard(scope.key(), row['values'], trial)
     if row['state'] == 'ready_for_next_drive' and guard.stopped is None:
-      if os.path.lexists(cache.directory / ('trial-' + row['analysis_sha256'] + '.json')):
-        guard.stopped = 'baseline_unavailable'
-      else:
-        guard.start_trial = lambda digest=row['analysis_sha256'], session=vehicle_session: cache.claim_trial(digest, session)
+      # A trial that already started is not applied again, so its map never gets here.
+      # If it does, the claim refuses a second start and the guard stops the map.
+      guard.start_trial = lambda digest=row['analysis_sha256'], session=vehicle_session: cache.claim_trial(
+        digest, session, _current_route(params))
   except (OSError, KeyError, TypeError, ValueError, OverflowError):
     guard = TrialGuard(scope.key(), row['values'], {})
   return guard

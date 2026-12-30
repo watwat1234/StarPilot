@@ -209,6 +209,7 @@ const REASONS = {
   partial_drive_provisional_only: "Only intact, fully saved sections were reviewed. These suggestions will not change your tune automatically.",
   "candidate encoder clipping regression": "This change did not pass the steering-limit checks.",
   newer_drive_refused_same_adjustment: "A newer drive did not support this same adjustment. Auto Learn left the tune unchanged.",
+  newest_drive_must_be_reviewed_first: "A newer drive must be reviewed before this change can be tried. Auto Learn left the tune unchanged.",
   controller_checks_did_not_support_change: "This change did not pass the steering-command checks. Auto Learn kept your existing tune.",
   heldout_profile_does_not_support_training_step: "Part of the drive suggested this setting; separate windows did not confirm it.",
   independent_support_for_frozen_training_profile: "Separate parts of your drive support this suggestion. The controller checks must also pass before it is saved.",
@@ -221,6 +222,8 @@ const REASONS = {
   independent_actual_tracking_stable: "Your saved steering adjustments are kept. Auto Learn continues reviewing your drives.",
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
+  trial_drive_never_reviewed: "The trial drive could not be reviewed, so the prior tune was restored. This change can be tried again.",
+  trial_drive_waiting_for_review: "This was not the trial drive, so it did not count. Auto Learn judges the trial on its own drive.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
   analyzing_last_completed_drive: "Reading the completed drive.",
   verifying_recorded_drive: "The sections were read. Auto Learn is verifying the recording.",
@@ -447,7 +450,7 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     }
     if (route.configurationState === 'ready_for_next_drive')
       return { key: 'next-drive', tone: 'ready', title: 'Tune saved for the next drive', description: learningReason(
-        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive'].includes(route.reason)
+        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive', 'trial_drive_waiting_for_review'].includes(route.reason)
           ? route.reason : 'bounded_trial_configured_for_next_drive') }
     return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready', title: 'Completed drive analyzed', description: learningReason(route.reason) }
   }

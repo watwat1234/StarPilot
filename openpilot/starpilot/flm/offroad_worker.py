@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
@@ -24,7 +25,7 @@ from openpilot.starpilot.flm.offroad_surface import REVISION, current_revision, 
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
-from openpilot.starpilot.flm.offroad_route import RouteInputCancelled
+from openpilot.starpilot.flm.offroad_route import RouteInputCancelled, MAX_ANALYSIS_SECONDS
 
 POLICY = 'bounded_provisional_next_drive_v1'
 RECORDED_ASSESSOR = analyze_latest
@@ -153,7 +154,7 @@ def _est(value):
 
 
 def rejected_trial_change(cache, row, proposal):
-  """A historical inconclusive timeout is not measured rejection of a tune."""
+  """An inconclusive timeout or a trial nobody could review is not measured rejection of a tune."""
   if row is None or row['state'] != 'rolled_back':
     return False
   outcome = cache.get(row['analysis_sha256'])
@@ -161,7 +162,7 @@ def rejected_trial_change(cache, row, proposal):
   timeout = (
     outcome.get('kind') == 'next_drive_outcome'
     and outcome.get('outcome') == 'rolled_back'
-    and outcome.get('reason') == 'trial_inconclusive_drive_limit'
+    and outcome.get('reason') in ('trial_inconclusive_drive_limit', 'trial_drive_never_reviewed')
     and outcome.get('observed_only') is True
     and type(comparisons) is list
     and type(outcome.get('assessment')) is dict
@@ -250,6 +251,66 @@ def pending_routes(root, latest, *, on_skip=None):
       if distance in ambiguous:
         on_skip(name, 'Ambiguous logger counter')
   return [latest] + [route for distance, _, route in sorted(candidates) if distance not in ambiguous]
+
+
+def started_trial_routes(cache, saved):
+  """Recorded drives of trials that started and still have no verdict."""
+  digests = [row['analysis_sha256'] for row in decode(saved).get(NAMESPACE, {}).values() if row['state'] == 'ready_for_next_drive']
+  return {route for route in map(cache.trial_route, digests) if route is not None}
+
+
+def trial_drives_first(root, queue, trials):
+  """Return (newest first, review order), adding trial drives that are incomplete or past the recent-drive limit."""
+  if not trials:
+    return queue, queue
+  missing = trials - {route['routeId'] for route in queue}
+  older = []
+  if missing:
+    inventory = route_inventory(root)
+    errors = [(error['routeId'], error['reason']) for error in inventory.get('routeErrors', ())]
+    for route in inventory['routes']:
+      if route.get('segments') and all(s['files']['rlog'] for s in route['segments']):
+        older += [route] if route['routeId'] in missing else []
+      else:
+        errors.append((route['routeId'], 'Original dense recording is incomplete'))
+    # Without segments, only the partial review can read it: it can report a stop, but never judge the trial.
+    older += [{'routeId': name, 'segments': [], 'selection_error': reason} for name, reason in errors if name in missing]
+  # More than MAX_CHECKPOINTS drives would evict each other's results and never finish.
+  latest = queue[0]
+  name = latest['routeId']
+  counter = int(name.split('--')[0], 16) if type(name) is str and LOCAL_ID.fullmatch(name) else latest.get('loggerCounter') or 0
+  rest = sorted(queue[1:] + older, key=lambda route: (counter - int(route['routeId'].split('--')[0], 16)) % 2**32)
+  kept = ([route for route in rest if route['routeId'] in trials] + [route for route in rest if route['routeId'] not in trials])[:MAX_CHECKPOINTS - 1]
+  newest = [latest] + [route for route in rest if route in kept]
+  # The latest drive goes last: it can end an unjudged trial only once every other drive has been reviewed.
+  return newest, sorted(newest, key=lambda route: 0 if route['routeId'] in trials else 2 if route is latest else 1)
+
+
+def route_follows(route_id, boundary):
+  if type(route_id) is not str or not LOCAL_ID.fullmatch(route_id) or not LOCAL_ID.fullmatch(boundary):
+    return False
+  return 0 < (int(route_id.split('--')[0], 16) - int(boundary.split('--')[0], 16)) % 2**32 < 2**31
+
+
+def outcome_without_comparison(outcome, reason):
+  return {'outcome': outcome, 'reason': reason, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': []}
+
+
+def review_without_trial_drive(row, trial, trial_route, receipt, *, withdrawn, is_latest, unreviewed):
+  """A started trial is judged only on its own drive; this receipt is another drive.
+
+  Once every drive that could hold the trial or its stop has been reviewed, the trial's
+  drive is gone, unreadable, or gave no verdict. The trial cannot start again, so waiting
+  longer would leave the car without any saved tune.
+  """
+  boundary = trial_route or trial.get('configured_after_route')
+  # The latest drive stays newer when a counter reset breaks the drive numbering.
+  newer = receipt.completed_wall_ns > row['completed_wall_ns'] and (
+    is_latest or boundary is None or route_follows(receipt.route_id, boundary))
+  waiting = not withdrawn and any(boundary is None or name == trial_route or route_follows(name, boundary) for name in unreviewed)
+  if not newer or waiting:
+    return dict(outcome_without_comparison('pending', 'trial_drive_waiting_for_review'), counts_as_new_drive=False)
+  return outcome_without_comparison('rolled_back', 'onroad_quality_guard_withdrew_map' if withdrawn else 'trial_drive_never_reviewed')
 
 
 def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=()):
@@ -811,6 +872,7 @@ class OffroadWorker:
     self.pending_input = None
     self._refresh_recording = None
     self.pending_latest = None
+    self.review_deadline = 0.0
     self.pending_logger = None
     self.skipped_routes = []
     self.pending_failure_data = None
@@ -868,7 +930,10 @@ class OffroadWorker:
     # Settings/source/code changes create a different fingerprint. Onroad
     # cancellation never marks a new drive completed or writes a tune.
     pending, self.pending_failure_data = self.pending_failure_data, None
-    if self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) or not self.permitted():
+    # Retrying a drive that is too long to review would block every drive after it.
+    out_of_time = time.monotonic() > self.review_deadline
+    if (self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) and not out_of_time
+        or not self.permitted()):
       return
     route, fingerprint = self.pending_input
     if (self._snapshot(route) != fingerprint or logger_marker(self.params) != self.pending_logger
@@ -894,6 +959,7 @@ class OffroadWorker:
       'road_improvement_confirmed': False,
       'source_is_latest': route == self.pending_latest,
       'route_skipped': isinstance(error, RouteInputError),
+      'out_of_time': out_of_time,
       'skipped_routes': list(self.skipped_routes),
     }
     if pending is not None and not isinstance(error, RouteInputError):
@@ -931,31 +997,35 @@ class OffroadWorker:
       raise ValueError('Logger identity changed during route selection')
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
-    queue = pending_routes(self.root, latest, on_skip=self._skip_route)
-    fingerprints = []
-    for route in queue:
-      fingerprint = self._snapshot(route)
-      fingerprints.append(fingerprint)
+    trials = started_trial_routes(self.cache, saved)
+    queue, review_order = trial_drives_first(self.root, pending_routes(self.root, latest, on_skip=self._skip_route), trials)
+    latest_fingerprint = self._snapshot(latest)
+    fingerprints = {}
+    for route in review_order:
+      fingerprint = latest_fingerprint if route == latest else self._snapshot(route)
+      fingerprints[route['routeId']] = fingerprint
       if fingerprint not in checkpoints:
         position = len(fingerprints)
         break
     else:
       # Finish discovering the backlog before refreshing the newest review with the pooled evidence.
-      fingerprint = fingerprints[0]
+      fingerprint = latest_fingerprint
       completed = checkpoints[fingerprint]
       if (self.evidence_bank is not None and not completed.get('route_skipped') and not completed.get('partial_drive')
+          and not completed.get('out_of_time')
           and completed.get('analysis_counts', {}).get('active_lateral_request_rows') != 0
           and completed.get('evidence_revision') != self.evidence_bank.revision()):
         route, position = latest, 0
       else:
         self._refresh_recording = None
-        result = reported_checkpoint(self.cache, [checkpoints[key] for key in fingerprints])
+        result = reported_checkpoint(self.cache, [checkpoints[fingerprints[route['routeId']]] for route in queue])
         source_is_latest = result['completed_route'] == latest['routeId'] if 'completed_route' in result else result.get('source_is_latest', True)
         return dict(result, source_is_latest=source_is_latest, skipped_routes=[*result.get('skipped_routes', ()), *self.skipped_routes][:16])
-    if self._refresh_recording is not None and self._refresh_recording[0] != fingerprints[0]:
+    if self._refresh_recording is not None and self._refresh_recording[0] != latest_fingerprint:
       self._refresh_recording = None
     retained_input = None
     self.pending_input = (route, fingerprint)
+    self.review_deadline = time.monotonic() + MAX_ANALYSIS_SECONDS
     revisions = source_revisions(self.root, route)
     state = {}
 
@@ -994,7 +1064,7 @@ class OffroadWorker:
         retained_input = collected
 
     if self.assessor is RECORDED_ASSESSOR:
-      if position == 1 and len(queue) > 1:
+      if position and route == latest and len(queue) > 1:
         options['on_inputs'] = retain_input
       elif position == 0 and self._refresh_recording is not None:
         options['refresh_inputs'] = self._refresh_recording[1]
@@ -1076,6 +1146,11 @@ class OffroadWorker:
     locked = state.get('locked', {})
     current = dict(ZERO) | state.get('starting', {}) if row is None else dict(row['values'])
     recorded['review_values'] = current
+    actual_drive = getattr(assessment, 'single_drive', None)
+    actual_drive = actual_drive if type(actual_drive) is CompletedAssessment else assessment
+    if row is not None and row['state'] == 'ready_for_next_drive' and quality_withdrawn(actual_drive, scope, row['values']):
+      # A partial or failed review resolves nothing, but this stop must still block a retry of the same change.
+      recorded['withdrawn_trial'] = row['analysis_sha256']
     review_settings = self._review_settings(assessment.cp)
     if review_settings is not None:
       report['review_settings_sha256'] = review_settings
@@ -1235,8 +1310,6 @@ class OffroadWorker:
     offered = None
     profile_suggestions = []
     selected_profile_windows = 0
-    actual_drive = getattr(assessment, 'single_drive', None)
-    actual_drive = actual_drive if type(actual_drive) is CompletedAssessment else assessment
     retained_comparison = None
     if row is not None and row['state'] == 'retained_after_drive':
       retained_comparison = assess_next_drive(
@@ -1261,7 +1334,9 @@ class OffroadWorker:
               observed_checks.append(
                 {'qualified': actual['qualified'] and contribution['qualified'], 'actual_recorded_map': actual, 'compared_with_prior_map': contribution}
               )
-      started = os.path.lexists(self.cache.directory / ('trial-' + row['analysis_sha256'] + '.json'))
+      started = self.cache.trial_started(row['analysis_sha256'])
+      trial_route = self.cache.trial_route(row['analysis_sha256']) if started else None
+      trial_drive = trial_route is not None and trial_route == actual_drive.receipt.route_id
       previous_review = self.cache.get(row['analysis_sha256'])
       attempts = previous_review.get('inconclusive_drives', 0)
       if type(attempts) is not int or not 0 <= attempts <= 2**53 - 1:
@@ -1284,9 +1359,20 @@ class OffroadWorker:
           raise ValueError('Distinct original neutral drives required')
         neutral_routes.add(reviewed_route)
       segments, history_complete = trial_source_history(self.cache, row['analysis_sha256'])
-      outcome = (retained_comparison if retained_comparison is not None else
-                 assess_next_drive(trial, actual_drive, scope, trial_started=started, recorded_backlog=route != latest,
-                                   previous_segments=segments))
+      if retained_comparison is not None:
+        outcome = retained_comparison
+      elif started and not trial_drive and not quality_withdrawn(actual_drive, scope, row['values']):
+        outcome = review_without_trial_drive(
+          row, trial, trial_route, assessment.receipt,
+          withdrawn=any(result.get('withdrawn_trial') == row['analysis_sha256'] for result in checkpoints.values()),
+          is_latest=route == latest,
+          unreviewed=[other['routeId'] for other in queue if other != route and self._snapshot(other) not in checkpoints])
+      else:
+        outcome = assess_next_drive(trial, actual_drive, scope, trial_started=started, recorded_backlog=route != latest and not trial_drive,
+                                    previous_segments=segments)
+        if trial_drive and outcome.get('counts_as_new_drive', True) is False:
+          # Its only drive cannot count, and it cannot start again.
+          outcome = outcome_without_comparison('rolled_back', 'trial_drive_never_reviewed')
       history_limited = not history_complete and outcome['outcome'] != 'rolled_back' and outcome.get('counts_as_new_drive', True)
       if history_limited:
         outcome = dict(outcome, outcome='pending', reason='trial_source_history_capacity_reached', counts_as_new_drive=False)
@@ -1359,6 +1445,10 @@ class OffroadWorker:
       for group, cohort, proposal in choices:
         selected_profile_windows = cohort['whole_windows']
         offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
+        if route != latest and latest_fingerprint not in checkpoints:
+          # Another setup's undecided trial puts the latest drive last, and that drive may refuse this change.
+          reason = 'newest_drive_must_be_reviewed_first'
+          break
         blocked = rejected_trial_change(self.cache, row, proposal)
         if blocked:
           reason = 'same_rejected_change_requires_different_evidence_or_reset'
